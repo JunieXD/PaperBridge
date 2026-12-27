@@ -1705,8 +1705,8 @@ a {
 
 @media (max-width: 720px) {
   .side {
-    position: fixed;
-    inset: 80px 0 0 0;
+    position: absolute;
+    inset: 0 0 0 0;
     max-width: none;
     width: 100% !important;
     z-index: 40;
@@ -3671,12 +3671,12 @@ body {
     display: none;
   }
   .side {
-    position: fixed;
-    top: calc(84px + env(safe-area-inset-top, 0px));
+    position: absolute;
+    top: 0;
     right: 0;
     bottom: 0;
-    width: min(420px, 92vw) !important;
-    max-width: 92vw;
+    width: min(440px, 86vw) !important;
+    max-width: 86vw;
     z-index: 40;
     box-shadow: var(--shadow);
     padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -3691,7 +3691,7 @@ body {
 
 @media (pointer: coarse) and (max-width: 900px) {
   .side {
-    top: calc(90px + env(safe-area-inset-top, 0px));
+    top: 0;
   }
 }
 
@@ -4270,4 +4270,375 @@ body {
   object-fit: contain;
   border-radius: 6px;
   background: #fff;
+}
+
+/* ---------- Android Phone & Tablet UI Polish (v2.4.1) ---------- */
+.doc-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+.doc-mobile-meta {
+  display: none;
+}
+.search-clear-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.search-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.lib-toolbar .search {
+  position: relative;
+}
+.lib-toolbar .search .input {
+  padding-right: 28px;
+}
+.drawer-toggle-btn {
+  gap: 5px;
+  max-width: 168px;
+}
+.drawer-toggle-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.toolbar-more-wrap {
+  position: relative;
+  display: none;
+}
+.toolbar-more-btn {
+  display: none;
+}
+.toolbar-more-popover {
+  position: fixed;
+  top: calc(88px + env(safe-area-inset-top, 0px));
+  right: 8px;
+  width: min(268px, calc(100vw - 16px));
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 6px;
+  z-index: 85;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.toolbar-more-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 2px 6px;
+}
+.toolbar-more-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.toolbar-more-item:hover:not(:disabled),
+.toolbar-more-item:active:not(:disabled) {
+  background: var(--bg-hover);
+}
+.toolbar-more-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.toolbar-more-item:disabled {
+  opacity: 0.45;
+}
+.side-backdrop {
+  display: none;
+}
+.side-close-btn {
+  display: none;
+  flex: none;
+  margin: 4px 6px 4px 2px;
+  align-self: center;
+}
+.ctx-backdrop {
+  display: none;
+}
+
+/* Portrait tablet & narrow split-screen (<= 900px) */
+@media (max-width: 900px) {
+  .side-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    z-index: 35;
+  }
+  .side-close-btn {
+    display: inline-grid;
+  }
+}
+
+/* Tablet & phone compact Reader toolbar (<= 720px) */
+@media (max-width: 720px) {
+  .hide-mobile-toolbar {
+    display: none !important;
+  }
+  .toolbar-more-wrap {
+    display: inline-flex;
+  }
+  .toolbar-more-btn {
+    display: inline-grid;
+  }
+  .reader {
+    grid-template-rows: 46px 1fr;
+  }
+  .doc-tr {
+    grid-template-columns: 24px 24px minmax(0, 1fr) auto !important;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 8px;
+  }
+  .doc-tr .col-chk,
+  .doc-tr .col-star {
+    padding-top: 2px;
+  }
+  .doc-tr .col-title {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+  .doc-title-line {
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .doc-title-line .doc-ico {
+    margin-top: 2px;
+  }
+  .doc-title-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    line-height: 1.38;
+    font-size: 13.5px;
+  }
+  .doc-mobile-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 100%;
+    min-width: 0;
+  }
+  .doc-mobile-sub {
+    font-size: 12px;
+    color: var(--fg-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doc-mobile-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .doc-mobile-note {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent);
+  }
+  .doc-tr .col-status {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .doc-tr .row-more-btn {
+    opacity: 0.9;
+    width: 32px;
+    height: 32px;
+  }
+  .outline-sidebar {
+    z-index: 38;
+    width: min(296px, 84vw);
+  }
+  .lib-detail {
+    top: 0;
+    inset: 0 0 0 auto;
+  }
+}
+
+/* Phones (<= 640px): full-width reader drawer, bottom-sheet menus, full-screen settings */
+@media (max-width: 640px) {
+  .side-backdrop {
+    display: none;
+  }
+  .side {
+    left: 0;
+    right: 0;
+    width: 100% !important;
+    max-width: 100%;
+    border-left: 0;
+  }
+  .pages {
+    padding: 6px 4px 20px;
+    gap: 8px;
+  }
+  .chat-panel-head {
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding: 6px 8px;
+  }
+  .chat-controls {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .chat-controls::-webkit-scrollbar {
+    display: none;
+  }
+  .chat-controls > * {
+    flex: none;
+  }
+  .ctx-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.38);
+    z-index: 115;
+  }
+  .ctx-menu {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    max-width: 100vw;
+    max-height: 75dvh;
+    overflow-y: auto;
+    border-radius: 16px 16px 0 0;
+    padding: 10px 10px calc(14px + env(safe-area-inset-bottom, 0px));
+    z-index: 120;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .ctx-item {
+    min-height: 44px;
+    font-size: 14.5px;
+    padding: 10px 12px;
+  }
+  .overlay {
+    padding: 0;
+  }
+  .pb-dialog.settings-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  .settings-nav {
+    scrollbar-width: none;
+    padding: 4px 6px;
+    gap: 4px;
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-nav button {
+    border-radius: 999px;
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+  .toolbar-more-popover {
+    top: calc(90px + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* Narrow phone view switch: keep clean 原文 / 译文 (tablets keep 原文 / 双栏 / 译文) */
+@media (max-width: 520px) {
+  .hide-phone-dual {
+    display: none !important;
+  }
+}
+
+/* Touch devices (Android phones & tablets): larger comfortable hit areas */
+@media (pointer: coarse) {
+  .ink-dot {
+    width: 26px;
+    height: 26px;
+  }
+  .tabs .tab {
+    min-height: 40px;
+    font-size: 13.5px;
+  }
+  .outline-item {
+    min-height: 38px;
+    padding: 7px 10px;
+    font-size: 13.5px;
+  }
+  .drawer-toggle-btn {
+    min-height: 32px;
+  }
+}
+
+/* Prevent WebView focus zoom & keep IME chat composer comfortable on Android phones */
+@media (pointer: coarse) and (max-width: 640px) {
+  .chat-compose .textarea {
+    font-size: 16px;
+  }
+}
+@media (pointer: coarse) and (max-height: 520px) {
+  .chat-input .quick-actions {
+    display: none;
+  }
+  .chat-input {
+    padding: 6px 8px;
+  }
+}
+
+/* Android native shell: zero redundant CSS safe-area padding because MainActivity already applies systemBars+cutout+IME insets */
+html.pb-android .app-shell {
+  padding-left: 0;
+  padding-right: 0;
+  padding-bottom: 0;
+}
+html.pb-android .tabbar {
+  padding-top: 0;
+  height: 44px;
+}
+html.pb-android .toolbar-more-popover {
+  top: 90px;
+}
+html.pb-android .lib-side.drawer-open,
+html.pb-android .lib-detail {
+  padding-top: 0;
+  padding-bottom: 0;
 }

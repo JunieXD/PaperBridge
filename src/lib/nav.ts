@@ -24,3 +24,23 @@ export function openDocTab(docId: string, opts?: { title?: string; page?: number
 export function openSettings(section: SettingsSection = 'providers') {
   window.dispatchEvent(new CustomEvent('open-settings', { detail: section }));
 }
+
+type BackHandler = () => boolean;
+const backStack: BackHandler[] = [];
+
+/** Register a LIFO Android hardware/gesture back handler while a transient overlay is open. */
+export function pushAndroidBackHandler(fn: BackHandler): () => void {
+  backStack.push(fn);
+  return () => {
+    const idx = backStack.lastIndexOf(fn);
+    if (idx !== -1) backStack.splice(idx, 1);
+  };
+}
+
+/** Invoke registered back handlers from newest to oldest; returns true if one consumed the press. */
+export function dispatchAndroidBack(): boolean {
+  for (let i = backStack.length - 1; i >= 0; i--) {
+    if (backStack[i]?.()) return true;
+  }
+  return false;
+}

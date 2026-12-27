@@ -10,7 +10,7 @@ import { usePdfExport } from '../store/pdfExport';
 import { resolveInitialViewMode, useReader } from '../store/reader';
 import { useSettings } from '../store/settings';
 import { getReaderSnapshot, getWarmPdf, saveReaderSnapshot, setWarmPdf, useTabs } from '../store/tabs';
-import { openSettings } from '../lib/nav';
+import { openSettings, pushAndroidBackHandler } from '../lib/nav';
 import { Icon } from './Icon';
 import { OutlineSidebar } from './OutlineSidebar';
 import { PdfSearchBar } from './PdfSearchBar';
@@ -288,8 +288,42 @@ function Toolbar({ active }: { active: boolean }) {
   const running = useReader((s) => s.fullTextRunning);
   const paused = useReader((s) => s.fullTextPaused);
   const [pageInput, setPageInput] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
   const exportJob = usePdfExport((s) => (docId ? s.jobs[docId] : undefined));
   const n = pdf?.numPages ?? 0;
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!moreRef.current?.contains(e.target as Node)) setMoreOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    const offBack = pushAndroidBackHandler(() => {
+      setMoreOpen(false);
+      return true;
+    });
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      offBack();
+    };
+  }, [moreOpen]);
+
+  const pdfThemeLabel =
+    resolvedPdf === 'original' ? '白底' : resolvedPdf === 'parchment' ? '羊皮纸' : resolvedPdf === 'dim' ? '柔光' : '暗夜';
+  const pdfThemeIcon =
+    resolvedPdf === 'original' ? 'sun' : resolvedPdf === 'parchment' ? 'book' : resolvedPdf === 'dim' ? 'half' : 'moon';
+  const toggleFocus = () => {
+    const next = !focusMode;
+    toggleFocusMode();
+    if (next) {
+      if (document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } else if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
 
   const go = (p: number) => scrollTo(Math.max(0, Math.min(n - 1, p)));
 
@@ -362,7 +396,7 @@ function Toolbar({ active }: { active: boolean }) {
       </div>
       <div className="spacer" />
       <button
-        className={`icon-btn${outlineOpen ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${outlineOpen ? ' active' : ''}`}
         title="目录大纲"
         aria-label="目录大纲"
         disabled={!pdf}
@@ -371,7 +405,7 @@ function Toolbar({ active }: { active: boolean }) {
         <Icon name="list" size={16} />
       </button>
       <button
-        className={`icon-btn${searchOpen ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${searchOpen ? ' active' : ''}`}
         title="页内搜索 (Ctrl/Cmd+F)"
         aria-label="页内搜索"
         disabled={!pdf}
@@ -404,17 +438,17 @@ function Toolbar({ active }: { active: boolean }) {
         <Icon name="down" size={16} />
       </button>
       <div className="sep" />
-      <button className="icon-btn hide-phone" title="缩小 (Ctrl -)" onClick={() => setScale(scale / 1.1)}>
+      <button className="icon-btn hide-mobile-toolbar" title="缩小 (Ctrl -)" onClick={() => setScale(scale / 1.1)}>
         <Icon name="minus" size={16} />
       </button>
-      <button className="btn ghost sm hide-sm" title="重置缩放 (130%)" onClick={() => setScale(1.3)} style={{ minWidth: 48 }}>
+      <button className="btn ghost sm hide-mobile-toolbar" title="重置缩放 (130%)" onClick={() => setScale(1.3)} style={{ minWidth: 48 }}>
         {Math.round(scale * 100)}%
       </button>
-      <button className="icon-btn hide-phone" title="放大 (Ctrl +)" onClick={() => setScale(scale * 1.1)}>
+      <button className="icon-btn hide-mobile-toolbar" title="放大 (Ctrl +)" onClick={() => setScale(scale * 1.1)}>
         <Icon name="plus" size={16} />
       </button>
       <button
-        className={`icon-btn hide-sm${fitWidth ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${fitWidth ? ' active' : ''}`}
         title={fitWidth ? '已开启适应页面宽度（展开目录或拖动侧栏时自动同步；再次点击或缩放可取消）' : '适应页面宽度（展开目录或拖动侧栏时自动同步）'}
         aria-pressed={fitWidth}
         onClick={() => setFitWidth(!fitWidth)}
@@ -457,13 +491,18 @@ function Toolbar({ active }: { active: boolean }) {
             ['translated', '译文', '只看译文（保留排版）'],
           ] as const
         ).map(([m, label, tip]) => (
-          <button key={m} className={viewMode === m ? 'active' : ''} title={tip} onClick={() => setViewMode(m)}>
+          <button
+            key={m}
+            className={`${viewMode === m ? 'active' : ''}${m === 'dual' ? ' hide-phone-dual' : ''}`.trim()}
+            title={tip}
+            onClick={() => setViewMode(m)}
+          >
             {label}
           </button>
         ))}
       </div>
       <button
-        className={`icon-btn${cropMode ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${cropMode ? ' active' : ''}`}
         title="框选图表提问（截图 PDF 中的架构图、表格、曲线，一键发给多模态 AI 解读）"
         aria-label="框选图表提问"
         disabled={!pdf}
@@ -472,14 +511,14 @@ function Toolbar({ active }: { active: boolean }) {
         <Icon name="crop" size={16} />
       </button>
       <button
-        className={`icon-btn${inkTool !== 'none' ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${inkTool !== 'none' ? ' active' : ''}`}
         title="手写批注（支持 Apple Pencil / 三星 S-Pen / 华为 M-Pencil / 小米笔压感与防误触）"
         onClick={() => setInkTool(inkTool === 'none' ? 'pen' : 'none')}
       >
         <Icon name="edit" size={16} />
       </button>
       <button
-        className={`btn ghost sm pdf-paper-btn${pdfTheme !== 'auto' ? ' active' : ''}${resolvedPdf === 'parchment' ? ' parchment' : ''}`}
+        className={`btn ghost sm pdf-paper-btn hide-mobile-toolbar${pdfTheme !== 'auto' ? ' active' : ''}${resolvedPdf === 'parchment' ? ' parchment' : ''}`}
         title={
           resolvedPdf === 'original'
             ? 'PDF 纸色：原始白底（点击切换为羊皮纸模式）'
@@ -492,33 +531,18 @@ function Toolbar({ active }: { active: boolean }) {
         aria-label="切换 PDF 纸色"
         onClick={() => setSettings({ pdfTheme: nextPdfTheme(pdfTheme, isDark) })}
       >
-        <Icon
-          name={resolvedPdf === 'original' ? 'sun' : resolvedPdf === 'parchment' ? 'book' : resolvedPdf === 'dim' ? 'half' : 'moon'}
-          size={14}
-        />
-        <span className="hide-sm">
-          {resolvedPdf === 'original' ? '白底' : resolvedPdf === 'parchment' ? '羊皮纸' : resolvedPdf === 'dim' ? '柔光' : '暗夜'}
-        </span>
+        <Icon name={pdfThemeIcon} size={14} />
+        <span className="hide-sm">{pdfThemeLabel}</span>
       </button>
       <button
-        className={`icon-btn${focusMode ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${focusMode ? ' active' : ''}`}
         title={focusMode ? '退出沉浸阅读 (Esc)' : '沉浸阅读（隐藏顶部标签栏并最大化视野）'}
-        onClick={() => {
-          const next = !focusMode;
-          toggleFocusMode();
-          if (next) {
-            if (document.documentElement.requestFullscreen) {
-              void document.documentElement.requestFullscreen().catch(() => {});
-            }
-          } else if (document.fullscreenElement) {
-            void document.exitFullscreen().catch(() => {});
-          }
-        }}
+        onClick={toggleFocus}
       >
         <Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />
       </button>
       <button
-        className={`icon-btn${exportJob?.status === 'running' ? ' active' : ''}`}
+        className={`icon-btn hide-mobile-toolbar${exportJob?.status === 'running' ? ' active' : ''}`}
         title={
           exportJob?.status === 'running'
             ? `后台导出 PDF 中（${Math.round(exportJob.frac * 100)}%）— 点击查看`
@@ -529,6 +553,123 @@ function Toolbar({ active }: { active: boolean }) {
       >
         {exportJob?.status === 'running' ? <span className="spinner" /> : <Icon name="download" size={16} />}
       </button>
+      <div className="toolbar-more-wrap" ref={moreRef}>
+        <button
+          type="button"
+          className={`icon-btn toolbar-more-btn${moreOpen || cropMode || inkTool !== 'none' || outlineOpen || searchOpen || focusMode ? ' active' : ''}`}
+          title="更多阅读工具"
+          aria-label="更多阅读工具"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          <Icon name="more" size={16} />
+        </button>
+        {moreOpen && (
+          <div className="toolbar-more-popover" role="menu">
+            <div className="toolbar-more-zoom">
+              <button type="button" className="icon-btn" aria-label="缩小" onClick={() => setScale(scale / 1.1)}>
+                <Icon name="minus" size={15} />
+              </button>
+              <button type="button" className="btn ghost sm" onClick={() => setScale(1.3)}>
+                {Math.round(scale * 100)}%
+              </button>
+              <button type="button" className="icon-btn" aria-label="放大" onClick={() => setScale(scale * 1.1)}>
+                <Icon name="plus" size={15} />
+              </button>
+              <button
+                type="button"
+                className={`btn sm${fitWidth ? ' primary' : ''}`}
+                onClick={() => {
+                  setFitWidth(!fitWidth);
+                  setMoreOpen(false);
+                }}
+              >
+                <Icon name="fit" size={14} /> 适宽
+              </button>
+            </div>
+            <div className="ctx-sep" />
+            <button
+              type="button"
+              className={`toolbar-more-item${outlineOpen ? ' active' : ''}`}
+              disabled={!pdf}
+              onClick={() => {
+                toggleOutline();
+                setMoreOpen(false);
+              }}
+            >
+              <Icon name="list" size={16} />
+              <span>目录大纲</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar-more-item${searchOpen ? ' active' : ''}`}
+              disabled={!pdf}
+              onClick={() => {
+                if (searchOpen) closeSearch();
+                else openSearch();
+                setMoreOpen(false);
+              }}
+            >
+              <Icon name="search" size={16} />
+              <span>页内搜索</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar-more-item${cropMode ? ' active' : ''}`}
+              disabled={!pdf}
+              onClick={() => {
+                toggleCropMode();
+                setMoreOpen(false);
+              }}
+            >
+              <Icon name="crop" size={16} />
+              <span>框选图表提问</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar-more-item${inkTool !== 'none' ? ' active' : ''}`}
+              onClick={() => {
+                setInkTool(inkTool === 'none' ? 'pen' : 'none');
+                setMoreOpen(false);
+              }}
+            >
+              <Icon name="edit" size={16} />
+              <span>手写批注</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar-more-item${pdfTheme !== 'auto' ? ' active' : ''}`}
+              onClick={() => setSettings({ pdfTheme: nextPdfTheme(pdfTheme, isDark) })}
+            >
+              <Icon name={pdfThemeIcon} size={16} />
+              <span>PDF 纸色：{pdfThemeLabel}</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar-more-item${focusMode ? ' active' : ''}`}
+              onClick={() => {
+                toggleFocus();
+                setMoreOpen(false);
+              }}
+            >
+              <Icon name={focusMode ? 'minimize' : 'maximize'} size={16} />
+              <span>{focusMode ? '退出沉浸阅读' : '沉浸阅读'}</span>
+            </button>
+            <button
+              type="button"
+              className="toolbar-more-item"
+              disabled={!pdf}
+              onClick={() => {
+                if (docId) usePdfExport.getState().openDialog(docId);
+                setMoreOpen(false);
+              }}
+            >
+              {exportJob?.status === 'running' ? <span className="spinner" /> : <Icon name="download" size={16} />}
+              <span>{exportJob?.status === 'running' ? `导出 PDF (${Math.round(exportJob.frac * 100)}%)` : '下载 / 导出 PDF'}</span>
+            </button>
+          </div>
+        )}
+      </div>
       <button className={`icon-btn${sideOpen ? ' active' : ''}`} title="右侧工具栏" onClick={toggleSide}>
         <Icon name="sidebar" size={16} />
       </button>

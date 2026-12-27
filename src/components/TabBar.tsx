@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { db, type DocRecord } from '../db/db';
 import { authorsShort } from '../library/format';
 import { desktop } from '../lib/desktop';
-import { openSettings } from '../lib/nav';
+import { openSettings, pushAndroidBackHandler } from '../lib/nav';
 import { usePwaInstall } from '../lib/pwa';
 import { toggleAppTheme, useResolvedDark, useSystemDark } from '../lib/theme';
 import { syncNow } from '../services/sync';
@@ -108,14 +108,21 @@ export function TabBar() {
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeDocId]);
 
-  // Dismiss tab overflow menu on outside click
+  // Dismiss tab overflow menu on outside click or Android back press
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: MouseEvent) => {
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
     };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    const offBack = pushAndroidBackHandler(() => {
+      setMenuOpen(false);
+      return true;
+    });
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      offBack();
+    };
   }, [menuOpen]);
 
   return (

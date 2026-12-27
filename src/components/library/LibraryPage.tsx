@@ -30,7 +30,7 @@ import {
   trashDocs,
   type TextHit,
 } from '../../library/service';
-import { openDocTab, openSettings } from '../../lib/nav';
+import { openDocTab, openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { download, exportDocsPdfBatch } from '../../services/export';
 import { useLibrary, type LibraryView, type SortKey, type StatusFilter } from '../../store/library';
 import { TAG_COLOR_HEX, TAG_COLORS, useSettings } from '../../store/settings';
@@ -136,6 +136,10 @@ export function LibraryPage() {
       setCtxMenu(null);
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setCtxMenu(null);
+    const offBack = pushAndroidBackHandler(() => {
+      setCtxMenu(null);
+      return true;
+    });
     window.addEventListener('mousedown', close);
     window.addEventListener('resize', close);
     window.addEventListener('scroll', onScroll, true);
@@ -145,8 +149,25 @@ export function LibraryPage() {
       window.removeEventListener('resize', close);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('keydown', onKey);
+      offBack();
     };
   }, [ctxMenu]);
+
+  useEffect(() => {
+    if (!importOpen) return;
+    return pushAndroidBackHandler(() => {
+      setImportOpen(false);
+      return true;
+    });
+  }, [importOpen]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    return pushAndroidBackHandler(() => {
+      setDrawerOpen(false);
+      return true;
+    });
+  }, [drawerOpen]);
 
   // full-text search (debounced)
   const q = lib.query.trim();
@@ -222,6 +243,17 @@ export function LibraryPage() {
   ]);
 
   const selected = docs?.find((d) => d.id === lib.selectedId) ?? null;
+
+  useEffect(() => {
+    if (!selected) return;
+    return pushAndroidBackHandler(() => {
+      if (window.innerWidth <= 980) {
+        useLibrary.getState().select(null);
+        return true;
+      }
+      return false;
+    });
+  }, [selected]);
 
   const importFiles = async (files: File[]) => {
     const pdfs = files.filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
@@ -337,6 +369,21 @@ export function LibraryPage() {
     return { unread, reading, done, starred, withNotes, noPdf };
   }, [viewBase, docsWithNotes]);
 
+  const currentViewLabel =
+    lib.view.kind === 'all'
+      ? '全部文献'
+      : lib.view.kind === 'recent'
+        ? '最近阅读'
+        : lib.view.kind === 'unfiled'
+          ? '未分类'
+          : lib.view.kind === 'duplicates'
+            ? '重复条目'
+            : lib.view.kind === 'trash'
+              ? '回收站'
+              : lib.view.kind === 'tag'
+                ? `#${lib.view.id ?? ''}`
+                : (lib.view.id ? colNameById.get(lib.view.id) : undefined) ?? '分类';
+
   return (
     <div className="lib">
       {!hasProvider && (
@@ -382,11 +429,13 @@ export function LibraryPage() {
           {/* Zotero-style compact action & search toolbar */}
           <div className="lib-toolbar">
             <button
-              className="icon-btn sm-ico drawer-toggle-btn"
+              className="btn sm drawer-toggle-btn"
               title="打开分类与标签侧栏"
+              aria-label={`切换分类（当前：${currentViewLabel}）`}
               onClick={() => setDrawerOpen((v) => !v)}
             >
-              <Icon name="folder" size={15} />
+              <Icon name="folder" size={14} />
+              <span className="drawer-toggle-label">{currentViewLabel}</span>
             </button>
             <button className="btn sm primary" onClick={() => setImportOpen(true)} title="导入 PDF / DOI / arXiv / BibTeX / 知网">
               <Icon name="plus" size={14} /> 导入
@@ -416,6 +465,17 @@ export function LibraryPage() {
                 value={lib.query}
                 onChange={(e) => lib.setQuery(e.target.value)}
               />
+              {lib.query && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  aria-label="清空搜索"
+                  title="清空搜索"
+                  onClick={() => lib.setQuery('')}
+                >
+                  ×
+                </button>
+              )}
             </div>
             <label className="check" style={{ margin: 0, fontSize: 12.5 }} title="同时搜索 PDF 正文、译文和笔记">
               <input type="checkbox" checked={lib.fullText} onChange={(e) => void enableFullText(e.target.checked)} />
@@ -808,48 +868,72 @@ function DocRow({
             </button>
           </div>
           <div className="col-title">
-            <span className={`doc-ico${d.hasPdf ? ' has-pdf' : ''}`} title={d.hasPdf ? '含 PDF 附件' : '无 PDF 附件'}>
-              <Icon name={d.hasPdf ? 'filePdf' : 'nofile'} size={14} />
-            </span>
-            {isOpen && !isTrash && <span className="open-dot" title="已在顶部标签页打开" />}
-            {coloredTags.map((t) => (
-              <span
-                key={t}
-                className="tag-color-dot"
-                style={{ background: TAG_COLOR_HEX[tagColors[t]] }}
-                title={`彩色标签：${t}`}
-              />
-            ))}
-            {dupGroup !== undefined && <span className="dup-badge">重复 #{dupGroup}</span>}
-            {renaming ? (
-              <DocRenameInput docId={d.id} initial={d.title} onDone={onFinishRename} />
-            ) : (
-              <span className="doc-title-text">{d.title}</span>
-            )}
-            {!renaming && hasNotes && (
-              <span className="doc-note-ico hide-sm" title="含高亮或笔记">
-                <Icon name="notes" size={12} />
+            <div className="doc-title-line">
+              <span className={`doc-ico${d.hasPdf ? ' has-pdf' : ''}`} title={d.hasPdf ? '含 PDF 附件' : '无 PDF 附件'}>
+                <Icon name={d.hasPdf ? 'filePdf' : 'nofile'} size={14} />
               </span>
-            )}
-            {!renaming && linkedColNames.length > 1 && (
-              <span
-                className="doc-multi-col-badge hide-sm"
-                title={`已关联至 ${linkedColNames.length} 个分类：${linkedColNames.join('、')}（共享同一份原文、译文与批注，在任一分类移除不影响其他分类）`}
-              >
-                {linkedColNames.length} 分类
+              {isOpen && !isTrash && <span className="open-dot" title="已在顶部标签页打开" />}
+              {coloredTags.map((t) => (
+                <span
+                  key={t}
+                  className="tag-color-dot"
+                  style={{ background: TAG_COLOR_HEX[tagColors[t]] }}
+                  title={`彩色标签：${t}`}
+                />
+              ))}
+              {dupGroup !== undefined && <span className="dup-badge">重复 #{dupGroup}</span>}
+              {renaming ? (
+                <DocRenameInput docId={d.id} initial={d.title} onDone={onFinishRename} />
+              ) : (
+                <span className="doc-title-text">{d.title}</span>
+              )}
+              {!renaming && hasNotes && (
+                <span className="doc-note-ico hide-sm" title="含高亮或笔记">
+                  <Icon name="notes" size={12} />
+                </span>
+              )}
+              {!renaming && linkedColNames.length > 1 && (
+                <span
+                  className="doc-multi-col-badge hide-sm"
+                  title={`已关联至 ${linkedColNames.length} 个分类：${linkedColNames.join('、')}（共享同一份原文、译文与批注，在任一分类移除不影响其他分类）`}
+                >
+                  {linkedColNames.length} 分类
+                </span>
+              )}
+              {d.tags.length > 0 && (
+                <span className="inline-tags hide-sm">
+                  {d.tags.slice(0, 2).map((t) => (
+                    <span key={t} className="tag-chip mini">
+                      {tagColors[t] && <span className="tag-color-dot sm" style={{ background: TAG_COLOR_HEX[tagColors[t]] }} />}
+                      {t}
+                    </span>
+                  ))}
+                  {d.tags.length > 2 && <span className="hint">+{d.tags.length - 2}</span>}
+                </span>
+              )}
+            </div>
+            <div className="doc-mobile-meta">
+              <span className="doc-mobile-sub">
+                {[authorsShort(d.meta.authors), d.meta.venue, d.meta.year].filter(Boolean).join(' · ') || d.fileName}
               </span>
-            )}
-            {d.tags.length > 0 && (
-              <span className="inline-tags hide-sm">
-                {d.tags.slice(0, 2).map((t) => (
-                  <span key={t} className="tag-chip mini">
-                    {tagColors[t] && <span className="tag-color-dot sm" style={{ background: TAG_COLOR_HEX[tagColors[t]] }} />}
-                    {t}
-                  </span>
-                ))}
-                {d.tags.length > 2 && <span className="hint">+{d.tags.length - 2}</span>}
-              </span>
-            )}
+              {(hasNotes || linkedColNames.length > 1 || d.tags.length > 0) && (
+                <span className="doc-mobile-badges">
+                  {hasNotes && (
+                    <span className="doc-mobile-note" title="含高亮或笔记">
+                      <Icon name="notes" size={11} />
+                    </span>
+                  )}
+                  {linkedColNames.length > 1 && <span className="doc-multi-col-badge">{linkedColNames.length} 分类</span>}
+                  {d.tags.slice(0, 2).map((t) => (
+                    <span key={t} className="tag-chip mini">
+                      {tagColors[t] && <span className="tag-color-dot sm" style={{ background: TAG_COLOR_HEX[tagColors[t]] }} />}
+                      {t}
+                    </span>
+                  ))}
+                  {d.tags.length > 2 && <span className="hint">+{d.tags.length - 2}</span>}
+                </span>
+              )}
+            </div>
           </div>
           <div className="col-author hide-sm" title={authorsShort(d.meta.authors)}>
             {authorsShort(d.meta.authors) || '—'}
@@ -1083,43 +1167,48 @@ function DocContextMenu({
 
   if (isTrash) {
     return (
-      <div className="ctx-menu" style={{ left, top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-        <button
-          className="ctx-item"
-          onClick={() => {
-            void restoreDocs([doc.id]);
-            onClose();
-          }}
-        >
-          还原到我的文库
-        </button>
-        <button
-          className="ctx-item"
-          onClick={() => {
-            select(doc.id);
-            onClose();
-          }}
-        >
-          查看详情
-        </button>
-        <div className="ctx-sep" />
-        <button
-          className="ctx-item danger"
-          onClick={async () => {
-            onClose();
-            if (!confirm(`永久删除「${doc.title}」及其笔记、翻译缓存？此操作不可撤销。`)) return;
-            if (useLibrary.getState().selectedId === doc.id) select(null);
-            await deleteDocument(doc.id);
-          }}
-        >
-          彻底删除
-        </button>
-      </div>
+      <>
+        <div className="ctx-backdrop" onClick={onClose} aria-hidden="true" />
+        <div className="ctx-menu" style={{ left, top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+          <button
+            className="ctx-item"
+            onClick={() => {
+              void restoreDocs([doc.id]);
+              onClose();
+            }}
+          >
+            还原到我的文库
+          </button>
+          <button
+            className="ctx-item"
+            onClick={() => {
+              select(doc.id);
+              onClose();
+            }}
+          >
+            查看详情
+          </button>
+          <div className="ctx-sep" />
+          <button
+            className="ctx-item danger"
+            onClick={async () => {
+              onClose();
+              if (!confirm(`永久删除「${doc.title}」及其笔记、翻译缓存？此操作不可撤销。`)) return;
+              if (useLibrary.getState().selectedId === doc.id) select(null);
+              await deleteDocument(doc.id);
+            }}
+          >
+            彻底删除
+          </button>
+        </div>
+      </>
     );
   }
 
   return (
-    <div className="ctx-menu" style={{ left, top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+    <>
+      <div className="ctx-backdrop" onClick={onClose} aria-hidden="true" />
+      <div className="ctx-menu" style={{ left, top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
       <button
         className="ctx-item"
         onClick={() => {
@@ -1323,6 +1412,7 @@ function DocContextMenu({
         移入回收站
       </button>
     </div>
+    </>
   );
 }
 

@@ -182,7 +182,7 @@ export const useReader = create<ReaderStore>()((set) => ({
   title: '',
   pdf: null,
   scale: 1.3,
-  fitWidth: false,
+  fitWidth: typeof window !== 'undefined' && window.innerWidth < 760,
   sideResizing: false,
   currentPage: 0,
   sideTab: 'translate',

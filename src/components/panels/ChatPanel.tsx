@@ -1,7 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { db, uid, type ChatRecord } from '../../db/db';
-import { openSettings } from '../../lib/nav';
+import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
 import {
   FIGURE_QUICK_PROMPTS,
@@ -268,6 +268,22 @@ export function ChatPanel() {
 
   const pendingImages = pendingState.docId === docId ? pendingState.images : [];
   const previewImg = previewState && previewState.docId === docId ? previewState.img : null;
+
+  useEffect(() => {
+    if (!previewImg) return;
+    return pushAndroidBackHandler(() => {
+      setPreviewState(null);
+      return true;
+    });
+  }, [previewImg]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    return pushAndroidBackHandler(() => {
+      setNavOpen(false);
+      return true;
+    });
+  }, [navOpen]);
 
   const setPendingImages = useCallback(
     (updater: ChatImage[] | ((prev: ChatImage[]) => ChatImage[])) => {

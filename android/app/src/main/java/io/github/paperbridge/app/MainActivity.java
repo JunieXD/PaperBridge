@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -103,6 +104,18 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        boolean isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        int initChrome = Color.parseColor(isNight ? "#14161A" : "#EAEDF2");
+        int initSurface = Color.parseColor(isNight ? "#1B1E23" : "#F5F6F8");
+        WindowInsetsControllerCompat initInsetsController =
+            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (initInsetsController != null) {
+            initInsetsController.setAppearanceLightStatusBars(!isNight);
+            initInsetsController.setAppearanceLightNavigationBars(!isNight);
+        }
+
         proxyServer = new LocalProxyServer();
         try {
             proxyServer.start();
@@ -114,9 +127,10 @@ public class MainActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        rootContainer.setBackgroundColor(Color.parseColor("#14161A"));
+        rootContainer.setBackgroundColor(initChrome);
 
         webView = new WebView(this);
+        webView.setBackgroundColor(initSurface);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -401,9 +415,13 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 try {
                     int color = Color.parseColor(chromeHex != null && !chromeHex.isEmpty() ? chromeHex : (dark ? "#14161A" : "#EAEDF2"));
+                    int surface = Color.parseColor(dark ? "#1B1E23" : "#F5F6F8");
                     if (rootContainer != null) rootContainer.setBackgroundColor(color);
-                    getWindow().setStatusBarColor(color);
-                    getWindow().setNavigationBarColor(color);
+                    if (webView != null) webView.setBackgroundColor(surface);
+                    if (Build.VERSION.SDK_INT < 35) {
+                        getWindow().setStatusBarColor(Color.TRANSPARENT);
+                        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+                    }
                     WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
                     if (controller != null) {
                         controller.setAppearanceLightStatusBars(!dark);

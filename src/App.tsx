@@ -3,7 +3,7 @@ import { LibraryPage } from './components/library/LibraryPage';
 import { TabBar } from './components/TabBar';
 import { listCollectionsSorted } from './db/db';
 import { desktop } from './lib/desktop';
-import type { SettingsSection } from './lib/nav';
+import { dispatchAndroidBack, type SettingsSection } from './lib/nav';
 import { resolveIsDark, resolvePdfTheme } from './lib/theme';
 import { importPdfBytes, saveConnectorItem, type ConnectorSavePayload } from './library/service';
 import { initAutoSync } from './services/sync';
@@ -186,6 +186,12 @@ export default function App() {
     return () => window.removeEventListener('open-settings', open);
   }, []);
 
+  // Tag Android APK shell so CSS can apply Android-specific polish safely
+  useEffect(() => {
+    const isAndroid = !!(window as unknown as { PaperBridgeAndroid?: unknown }).PaperBridgeAndroid;
+    if (isAndroid) document.documentElement.classList.add('pb-android');
+  }, []);
+
   // Android APK hardware/gesture back button handler
   useEffect(() => {
     const w = window as unknown as { __pbAndroidBack?: () => boolean };
@@ -198,16 +204,42 @@ export default function App() {
         setSettingsOpen(null);
         return true;
       }
-      const r = useReader.getState();
-      if (r.focusMode) {
-        r.setFocusMode(false);
-        return true;
-      }
-      if (r.sideOpen && useTabs.getState().active.kind === 'doc' && window.innerWidth <= 900) {
-        r.toggleSide();
+      if (dispatchAndroidBack()) {
         return true;
       }
       const tabs = useTabs.getState();
+      if (tabs.active.kind === 'doc') {
+        const r = useReader.getState();
+        if (r.cropDraft) {
+          r.setCropDraft(null);
+          return true;
+        }
+        if (r.cropMode) {
+          r.setCropMode(false);
+          return true;
+        }
+        if (r.searchOpen) {
+          r.closeSearch();
+          return true;
+        }
+        if (r.outlineOpen) {
+          r.setOutlineOpen(false);
+          return true;
+        }
+        if (r.inkTool !== 'none') {
+          r.setInkTool('none');
+          return true;
+        }
+        if (r.focusMode) {
+          r.setFocusMode(false);
+          if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+          return true;
+        }
+        if (r.sideOpen && window.innerWidth <= 900) {
+          r.toggleSide();
+          return true;
+        }
+      }
       if (tabs.active.kind !== 'library') {
         tabs.activateLibrary();
         return true;

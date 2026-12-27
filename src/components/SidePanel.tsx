@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useReader, type SideTab } from '../store/reader';
 import { ErrorBoundary } from './ErrorBoundary';
+import { Icon } from './Icon';
 import { ChatPanel } from './panels/ChatPanel';
 import { GlossaryPanel } from './panels/GlossaryPanel';
 import { NotesPanel } from './panels/NotesPanel';
@@ -104,56 +105,69 @@ export function SidePanel() {
   }, [dragging, width]);
 
   if (!open) return null;
+  const closeSide = () => useReader.getState().toggleSide();
   return (
-    <aside ref={asideRef} className="side" style={dragging ? undefined : { width }}>
-      <div
-        className={`side-resizer${dragging ? ' dragging' : ''}`}
-        onPointerDown={(e) => {
-          startRef.current = { x: e.clientX, w: widthRef.current };
-          setDragging(true);
-          useReader.getState().setSideResizing(true);
-          e.preventDefault();
-        }}
-      />
-      <nav className="tabs" role="tablist">
-        {TABS.map((t) => (
+    <>
+      <div className="side-backdrop" onClick={closeSide} aria-hidden="true" />
+      <aside ref={asideRef} className="side" style={dragging ? undefined : { width }}>
+        <div
+          className={`side-resizer${dragging ? ' dragging' : ''}`}
+          onPointerDown={(e) => {
+            startRef.current = { x: e.clientX, w: widthRef.current };
+            setDragging(true);
+            useReader.getState().setSideResizing(true);
+            e.preventDefault();
+          }}
+        />
+        <nav className="tabs" role="tablist">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              className={`tab${tab === t.id ? ' active' : ''}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
           <button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            className={`tab${tab === t.id ? ' active' : ''}`}
-            onClick={() => setTab(t.id)}
+            type="button"
+            className="icon-btn side-close-btn"
+            title="收起右侧栏"
+            aria-label="收起右侧栏"
+            onClick={closeSide}
           >
-            {t.label}
+            <Icon name="close" size={16} />
           </button>
-        ))}
-      </nav>
-      {/* Keep chat & translate mounted so streaming continues when switching tabs */}
-      <div className="panel-col" style={{ display: tab === 'translate' ? undefined : 'none' }}>
-        <ErrorBoundary fallbackTitle="翻译面板渲染异常">
-          <TranslatePanel />
-        </ErrorBoundary>
-      </div>
-      <div className="panel-col" style={{ display: tab === 'chat' ? undefined : 'none' }}>
-        <ErrorBoundary fallbackTitle="问答面板渲染异常">
-          <ChatPanel />
-        </ErrorBoundary>
-      </div>
-      {tab === 'parallel' && (
-        <ErrorBoundary fallbackTitle="对照面板渲染异常">
-          <ParallelPanel />
-        </ErrorBoundary>
-      )}
-      {tab === 'notes' && (
-        <ErrorBoundary fallbackTitle="笔记面板渲染异常">
-          <NotesPanel />
-        </ErrorBoundary>
-      )}
-      {tab === 'glossary' && (
-        <ErrorBoundary fallbackTitle="术语面板渲染异常">
-          <GlossaryPanel />
-        </ErrorBoundary>
-      )}
-    </aside>
+        </nav>
+        {/* Keep chat & translate mounted so streaming continues when switching tabs */}
+        <div className="panel-col" style={{ display: tab === 'translate' ? undefined : 'none' }}>
+          <ErrorBoundary fallbackTitle="翻译面板渲染异常">
+            <TranslatePanel />
+          </ErrorBoundary>
+        </div>
+        <div className="panel-col" style={{ display: tab === 'chat' ? undefined : 'none' }}>
+          <ErrorBoundary fallbackTitle="问答面板渲染异常">
+            <ChatPanel />
+          </ErrorBoundary>
+        </div>
+        {tab === 'parallel' && (
+          <ErrorBoundary fallbackTitle="对照面板渲染异常">
+            <ParallelPanel />
+          </ErrorBoundary>
+        )}
+        {tab === 'notes' && (
+          <ErrorBoundary fallbackTitle="笔记面板渲染异常">
+            <NotesPanel />
+          </ErrorBoundary>
+        )}
+        {tab === 'glossary' && (
+          <ErrorBoundary fallbackTitle="术语面板渲染异常">
+            <GlossaryPanel />
+          </ErrorBoundary>
+        )}
+      </aside>
+    </>
   );
 }
