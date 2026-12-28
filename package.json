@@ -1,7 +1,7 @@
 {
   "name": "paperbridge",
   "private": true,
-  "version": "2.4.2",
+  "version": "2.4.3",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
@@ -30,7 +30,7 @@
     "dexie-react-hooks": "^4.4.0",
     "fflate": "^0.8.3",
     "harfbuzzjs": "^1.6.4",
-    "katex": "^0.19.1",
+    "katex": "^0.16.47",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -108,5 +110,20 @@ describe('CropLayer & MarkdownBody render safety', () => {
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('<br/>');
+  });
+
+  it('keeps rehype-katex rendered class names aligned with imported katex.min.css (overline/underline/accent/sizing)', () => {
+    const html = renderToStaticMarkup(<MarkdownBody text="$C_1^\circ = \overline{C}_1 = \partial C_1$ and $\hat{x} + \underline{y}$" />);
+    const css = readFileSync(resolve(process.cwd(), 'node_modules/katex/dist/katex.min.css'), 'utf8');
+    // Guard against katex major/minor skew between rehype-katex renderer and bundled katex CSS.
+    expect(html).toContain('overline-line');
+    expect(html).toContain('underline-line');
+    expect(html).toContain('accent-body');
+    expect(css).toContain('.katex .overline .overline-line');
+    expect(css).toContain('.katex .underline .underline-line');
+    expect(css).toContain('.katex .accent .accent-body');
+    expect(css).toContain('.katex .sizing');
+    expect(html).toContain('class="sizing ');
+    expect(html).not.toContain('katex-overline');
   });
 });
