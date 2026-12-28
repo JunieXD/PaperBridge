@@ -16,8 +16,10 @@ import {
   selectApiChatHistory,
 } from '../../lib/chatImage';
 import { buildChatSystemPrompt, CHAT_MODE_TEMPERATURE } from '../../lib/chatPrompt';
+import { extractSelectionTextFromRange, formatQuotedFollowUp } from '../../lib/chatQuote';
 import { splitStreamingMarkdown } from '../../lib/chatStream';
 import { filterChatTurns, groupMessagesIntoTurns, type ChatTurn } from '../../lib/chatTurns';
+import { isTouchTabletOrMobile } from '../../lib/perf';
 import { getDocumentPages } from '../../pdf/loader';
 import type { ChatImage, ChatMessage } from '../../providers/types';
 import { describeError, getChatLLM, langLabel } from '../../services/translate';
@@ -265,6 +267,9 @@ export function ChatPanel() {
   const [flashTurn, setFlashTurn] = useState<number | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [activeTurn, setActiveTurn] = useState(1);
+  const [chatSelState, setChatSelState] = useState<{ scope: string; text: string; x: number; y: number; below: boolean } | null>(null);
+  const chatSelActedRef = useRef<typeof chatSelState>(null);
+  const chatSelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pendingImages = pendingState.docId === docId ? pendingState.images : [];
   const previewImg = previewState && previewState.docId === docId ? previewState.img : null;
@@ -326,6 +331,130 @@ export function ChatPanel() {
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
   const filteredTurns = useMemo(() => filterChatTurns(turns, navQuery), [turns, navQuery]);
   const allCollapsed = turns.length > 0 && turns.every((t) => !!collapsedKeys[t.key]);
+  const chatSel = chatSelState && chatSelState.scope === chatScope ? chatSelState : null;
+
+  const captureChatSelection = useCallback(() => {
+    const listEl = listRef.current;
+    const sel = window.getSelection();
+    if (!listEl || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      setChatSelState(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!listEl.contains(range.startContainer) || !listEl.contains(range.endContainer)) {
+      setChatSelState(null);
+      return;
+    }
+    const anchorEl = (
+      range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement
+    ) as HTMLElement | null;
+    if (!anchorEl || anchorEl.closest('input, textarea, button') || !anchorEl.closest('.bubble, .msg')) {
+      setChatSelState(null);
+      return;
+    }
+    const text = extractSelectionTextFromRange(range, sel.toString());
+    if (!text) {
+      setChatSelState(null);
+      return;
+    }
+    const rawRect = range.getBoundingClientRect();
+    const rect = rawRect.width > 0 || rawRect.height > 0 ? rawRect : range.getClientRects()[0];
+    if (!rect || (rect.width === 0 && rect.height === 0)) return;
+    const listRect = listEl.getBoundingClientRect();
+    const isTouch = isTouchTabletOrMobile();
+    const below = isTouch ? rect.bottom < window.innerHeight - 96 : rect.top < listRect.top + 46;
+    const y = below
+      ? Math.min(window.innerHeight - 54, rect.bottom + (isTouch ? 24 : 8))
+      : Math.max(54, rect.top - 8);
+    const minX = Math.max(listRect.left + 72, 76);
+    const maxX = Math.min(listRect.right - 72, window.innerWidth - 76);
+    const rawX = rect.left + rect.width / 2;
+    const x = minX <= maxX ? Math.min(Math.max(rawX, minX), maxX) : window.innerWidth / 2;
+    setChatSelState({ scope: chatScope, text, x, y, below });
+  }, [chatScope]);
+
+  const quoteIntoInput = useCallback((text: string) => {
+    setChatSelState(null);
+    window.getSelection()?.removeAllRanges();
+    let caretPos = 0;
+    setInput((cur) => {
+      const next = formatQuotedFollowUp(text, cur);
+      caretPos = next.length;
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      try {
+        el.setSelectionRange(caretPos, caretPos);
+      } catch {
+        /* ignore */
+      }
+      el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const listEl = listRef.current;
+      const sel = window.getSelection();
+      if (!listEl || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+        if (chatSelTimerRef.current) {
+          clearTimeout(chatSelTimerRef.current);
+          chatSelTimerRef.current = null;
+        }
+        setChatSelState(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!listEl.contains(range.startContainer) || !listEl.contains(range.endContainer)) {
+        if (chatSelTimerRef.current) {
+          clearTimeout(chatSelTimerRef.current);
+          chatSelTimerRef.current = null;
+        }
+        setChatSelState(null);
+        return;
+      }
+      if (!isTouchTabletOrMobile()) return;
+      if (chatSelTimerRef.current) clearTimeout(chatSelTimerRef.current);
+      chatSelTimerRef.current = setTimeout(() => {
+        chatSelTimerRef.current = null;
+        captureChatSelection();
+      }, 140);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      if (chatSelTimerRef.current) {
+        clearTimeout(chatSelTimerRef.current);
+        chatSelTimerRef.current = null;
+      }
+    };
+  }, [captureChatSelection]);
+
+  useEffect(() => {
+    if (!chatSel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setChatSelState(null);
+        window.getSelection()?.removeAllRanges();
+      }
+    };
+    const onResize = () => setChatSelState(null);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    const offBack = pushAndroidBackHandler(() => {
+      setChatSelState(null);
+      window.getSelection()?.removeAllRanges();
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+      offBack();
+    };
+  }, [chatSel]);
 
   const ensureDocPages = useCallback(
     (targetPdf: NonNullable<typeof pdf>, targetDocId: string): Promise<PageText[]> => {
@@ -422,6 +551,7 @@ export function ChatPanel() {
   );
 
   const onListScroll = useCallback(() => {
+    setChatSelState((prev) => (prev ? null : prev));
     if (scrollRafRef.current) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = 0;
@@ -749,7 +879,12 @@ export function ChatPanel() {
       )}
 
       <div className="chat-list-wrap">
-        <div className="chat-list" ref={listRef} onScroll={onListScroll}>
+        <div
+          className="chat-list"
+          ref={listRef}
+          onScroll={onListScroll}
+          onMouseUp={() => setTimeout(captureChatSelection, 0)}
+        >
           {messages.length === 0 && streaming === null && (
             <div className="empty" style={{ paddingTop: 16 }}>
               <p>{chatMode === 'extended' ? '基于论文内容提问，并结合领域知识做补充分析。' : '严格仅依据论文原文回答，适合严谨核查。'}</p>
@@ -974,6 +1109,67 @@ export function ChatPanel() {
           )}
         </div>
       </div>
+      {chatSel && (
+        <div
+          className={`chat-sel-toolbar${chatSel.below ? ' below' : ''}`}
+          style={{ left: chatSel.x, top: chatSel.y }}
+          role="toolbar"
+          aria-label="划词操作"
+          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => e.preventDefault()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="btn primary sm"
+            title="将选中内容用引号填入提问框"
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (chatSelActedRef.current === chatSel) return;
+              chatSelActedRef.current = chatSel;
+              quoteIntoInput(chatSel.text);
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (chatSelActedRef.current === chatSel) return;
+              chatSelActedRef.current = chatSel;
+              quoteIntoInput(chatSel.text);
+            }}
+          >
+            <Icon name="sparkle" size={13} /> 提问
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="复制选中内容"
+            aria-label="复制选中内容"
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (chatSelActedRef.current === chatSel) return;
+              chatSelActedRef.current = chatSel;
+              void navigator.clipboard.writeText(chatSel.text);
+              setChatSelState(null);
+              window.getSelection()?.removeAllRanges();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (chatSelActedRef.current === chatSel) return;
+              chatSelActedRef.current = chatSel;
+              void navigator.clipboard.writeText(chatSel.text);
+              setChatSelState(null);
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            <Icon name="copy" size={14} />
+          </button>
+        </div>
+      )}
       {previewImg && (
         <div className="img-lightbox" role="dialog" aria-modal="true" onClick={() => setPreviewImg(null)}>
           <div className="img-lightbox-inner" onClick={(e) => e.stopPropagation()}>

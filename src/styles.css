@@ -4642,3 +4642,49 @@ html.pb-android .lib-detail {
   padding-top: 0;
   padding-bottom: 0;
 }
+
+/* ---------- In-Chat Text Selection Quote Toolbar (v2.4.2) ---------- */
+.chat-sel-toolbar {
+  position: fixed;
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  transform: translate(-50%, -100%);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-sel-toolbar.below {
+  transform: translate(-50%, 0);
+}
+.chat-sel-toolbar .btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  gap: 4px;
+}
+.chat-sel-toolbar .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+@media (pointer: coarse) {
+  .chat-sel-toolbar {
+    padding: 5px;
+    gap: 5px;
+  }
+  .chat-sel-toolbar .btn {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+  .chat-sel-toolbar .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+}
