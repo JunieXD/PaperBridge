@@ -4092,18 +4092,6 @@ body {
 }
 
 /* ---------- VLM Region Crop & Multimodal Chat ---------- */
-.crop-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elev));
-  color: var(--fg);
-  font-size: 12.5px;
-  flex: none;
-  flex-wrap: wrap;
-}
 .crop-layer {
   position: absolute;
   inset: 0;

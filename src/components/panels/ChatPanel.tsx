@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { db, uid, type ChatRecord } from '../../db/db';
 import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
@@ -18,13 +18,14 @@ import {
 import { buildChatSystemPrompt, CHAT_MODE_TEMPERATURE } from '../../lib/chatPrompt';
 import { extractSelectionTextFromRange, formatQuotedFollowUp } from '../../lib/chatQuote';
 import { splitStreamingMarkdown } from '../../lib/chatStream';
-import { filterChatTurns, groupMessagesIntoTurns, type ChatTurn } from '../../lib/chatTurns';
+import { filterChatTurns, groupMessagesIntoTurns, resolveStickToBottom, type ChatTurn } from '../../lib/chatTurns';
 import { isTouchTabletOrMobile } from '../../lib/perf';
 import { getDocumentPages } from '../../pdf/loader';
 import type { ChatImage, ChatMessage } from '../../providers/types';
 import { describeError, getChatLLM, langLabel } from '../../services/translate';
 import { useReader } from '../../store/reader';
 import { useSettings } from '../../store/settings';
+import { useTabs } from '../../store/tabs';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 
@@ -241,6 +242,8 @@ export function ChatPanel() {
   const title = useReader((s) => s.title);
   const sideOpen = useReader((s) => s.sideOpen);
   const sideTab = useReader((s) => s.sideTab);
+  const docActive = useTabs((s) => s.active.kind === 'doc' && s.active.docId === docId);
+  const chatVisible = docActive && sideOpen && sideTab === 'chat';
   const chatMode = useSettings((s) => s.chatMode);
   const setSettings = useSettings((s) => s.set);
   const cropMode = useReader((s) => s.cropMode);
@@ -309,11 +312,13 @@ export function ChatPanel() {
 
   const ctrlRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const listInnerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const docPagesRef = useRef<{ docId: string; pages: PageText[] } | null>(null);
   const docPagesPromiseRef = useRef<{ docId: string; promise: Promise<PageText[]> } | null>(null);
   const stickToBottomRef = useRef(true);
   const isAtBottomRef = useRef(true);
+  const prevScrollTopRef = useRef(0);
   const activeTurnRef = useRef(1);
   const streamRafRef = useRef(0);
   const scrollRafRef = useRef(0);
@@ -533,12 +538,50 @@ export function ChatPanel() {
     };
   }, []);
 
+  const snapToLatest = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    prevScrollTopRef.current = el.scrollTop;
+    const latestTurn = Math.max(1, el.getElementsByClassName('chat-turn').length);
+    if (activeTurnRef.current !== latestTurn) {
+      activeTurnRef.current = latestTurn;
+      setActiveTurn(latestTurn);
+    }
+  }, []);
+
+  // Snap to the latest turn every time Q&A becomes visible or conversation changes.
+  useLayoutEffect(() => {
+    if (!chatVisible) return;
+    stickToBottomRef.current = true;
+    const needsBottomSync = !isAtBottomRef.current;
+    isAtBottomRef.current = true;
+    snapToLatest();
+    const raf = requestAnimationFrame(() => {
+      if (!stickToBottomRef.current) return;
+      if (needsBottomSync) setIsAtBottom(true);
+      snapToLatest();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [chatVisible, chatScope, snapToLatest]);
+
+  // Keep pinned to the bottom as async Dexie data, lazy Markdown/KaTeX, images, or streaming expand height.
+  useEffect(() => {
+    if (!chatVisible || typeof ResizeObserver === 'undefined') return;
+    const inner = listInnerRef.current;
+    if (!inner) return;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottomRef.current) snapToLatest();
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [chatVisible, snapToLatest]);
+
   // Only follow the bottom automatically when the user has not scrolled up to read earlier turns.
   useEffect(() => {
-    const el = listRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages.length, streaming]);
+    if (!chatVisible || !stickToBottomRef.current) return;
+    snapToLatest();
+  }, [messages.length, streaming, chatVisible, snapToLatest]);
 
   useEffect(
     () => () => {
@@ -558,10 +601,17 @@ export function ChatPanel() {
       const el = listRef.current;
       if (!el) return;
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
-      stickToBottomRef.current = nearBottom;
-      if (isAtBottomRef.current !== nearBottom) {
-        isAtBottomRef.current = nearBottom;
-        setIsAtBottom(nearBottom);
+      const nextStick = resolveStickToBottom({
+        nearBottom,
+        prevStick: stickToBottomRef.current,
+        scrollTop: el.scrollTop,
+        prevScrollTop: prevScrollTopRef.current,
+      });
+      prevScrollTopRef.current = el.scrollTop;
+      stickToBottomRef.current = nextStick;
+      if (isAtBottomRef.current !== nextStick) {
+        isAtBottomRef.current = nextStick;
+        setIsAtBottom(nextStick);
       }
 
       const sections = el.getElementsByClassName('chat-turn');
@@ -589,6 +639,7 @@ export function ChatPanel() {
     isAtBottomRef.current = true;
     setIsAtBottom(true);
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    prevScrollTopRef.current = el.scrollHeight;
   }, []);
 
   const toggleCollapseTurn = useCallback(
@@ -636,8 +687,9 @@ export function ChatPanel() {
         const el = listRef.current;
         const sec = el?.querySelector<HTMLElement>(`[data-turn="${turnNumber}"]`);
         if (!el || !sec) return;
-        const top = sec.offsetTop - 8;
-        el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        const top = Math.max(0, sec.offsetTop - 8);
+        prevScrollTopRef.current = top;
+        el.scrollTo({ top, behavior: 'smooth' });
       });
     },
     [turns, collapsedKeys, chatScope],
@@ -885,6 +937,7 @@ export function ChatPanel() {
           onScroll={onListScroll}
           onMouseUp={() => setTimeout(captureChatSelection, 0)}
         >
+          <div className="chat-list-inner" ref={listInnerRef}>
           {messages.length === 0 && streaming === null && (
             <div className="empty" style={{ paddingTop: 16 }}>
               <p>{chatMode === 'extended' ? '基于论文内容提问，并结合领域知识做补充分析。' : '严格仅依据论文原文回答，适合严谨核查。'}</p>
@@ -932,6 +985,7 @@ export function ChatPanel() {
               )}
             </div>
           )}
+          </div>
         </div>
 
         {showFloatNav && (

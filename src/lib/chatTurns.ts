@@ -114,3 +114,19 @@ export function filterChatTurns(
   }
   return out;
 }
+
+/**
+ * Decide whether the chat scroll container should remain pinned to the bottom.
+ * Stays pinned when `scrollHeight` grows asynchronously (lazy Markdown/KaTeX/images)
+ * and only disengages when the user actually scrolls upward.
+ */
+export function resolveStickToBottom(opts: {
+  nearBottom: boolean;
+  prevStick: boolean;
+  scrollTop: number;
+  prevScrollTop: number;
+}): boolean {
+  if (opts.nearBottom) return true;
+  if (!opts.prevStick) return false;
+  return opts.scrollTop >= opts.prevScrollTop - 2;
+}

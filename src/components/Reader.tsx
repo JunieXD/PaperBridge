@@ -209,7 +209,6 @@ export function Reader({ docId, active = true }: { docId: string; active?: boole
     <div className="reader">
       <Toolbar active={active} />
       <InkToolbar docId={docId} />
-      <CropBanner />
       {fullTextError && (
         <div
           className="error-box"
@@ -503,7 +502,7 @@ function Toolbar({ active }: { active: boolean }) {
       </div>
       <button
         className={`icon-btn hide-mobile-toolbar${cropMode ? ' active' : ''}`}
-        title="框选图表提问（截图 PDF 中的架构图、表格、曲线，一键发给多模态 AI 解读）"
+        title="框选图表提问（支持画框标注，Esc 或再次点击退出）"
         aria-label="框选图表提问"
         disabled={!pdf}
         onClick={toggleCropMode}
@@ -672,22 +671,6 @@ function Toolbar({ active }: { active: boolean }) {
       </div>
       <button className={`icon-btn${sideOpen ? ' active' : ''}`} title="右侧工具栏" onClick={toggleSide}>
         <Icon name="sidebar" size={16} />
-      </button>
-    </div>
-  );
-}
-
-function CropBanner() {
-  const cropMode = useReader((s) => s.cropMode);
-  const setCropMode = useReader((s) => s.setCropMode);
-  if (!cropMode) return null;
-  return (
-    <div className="crop-banner" role="status">
-      <Icon name="crop" size={14} />
-      <span>框选图表模式：在 PDF 上拖拽框选 Figure 架构图、实验表格或公式区域，支持点击「画框」标出重点后再发给多模态 AI（Esc 退出）</span>
-      <div className="spacer" />
-      <button type="button" className="btn ghost sm" onClick={() => setCropMode(false)}>
-        退出框选
       </button>
     </div>
   );

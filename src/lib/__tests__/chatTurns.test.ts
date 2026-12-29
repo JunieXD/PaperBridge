@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../providers/types';
-import { filterChatTurns, groupMessagesIntoTurns, parseQuotedUserContent } from '../chatTurns';
+import { filterChatTurns, groupMessagesIntoTurns, parseQuotedUserContent, resolveStickToBottom } from '../chatTurns';
 
 describe('chatTurns helpers', () => {
   it('separates leading quoted PDF excerpts from user questions', () => {
@@ -54,5 +54,13 @@ describe('chatTurns helpers', () => {
 
     expect(filterChatTurns(turns, '不存在的关键词')).toHaveLength(0);
     expect(filterChatTurns(turns, '   ')).toHaveLength(2);
+  });
+
+  it('keeps sticky-bottom pinned during async content growth and releases when scrolling up', () => {
+    expect(resolveStickToBottom({ nearBottom: true, prevStick: false, scrollTop: 500, prevScrollTop: 100 })).toBe(true);
+    expect(resolveStickToBottom({ nearBottom: false, prevStick: false, scrollTop: 200, prevScrollTop: 200 })).toBe(false);
+    expect(resolveStickToBottom({ nearBottom: false, prevStick: true, scrollTop: 180, prevScrollTop: 200 })).toBe(false);
+    expect(resolveStickToBottom({ nearBottom: false, prevStick: true, scrollTop: 200, prevScrollTop: 200 })).toBe(true);
+    expect(resolveStickToBottom({ nearBottom: false, prevStick: true, scrollTop: 260, prevScrollTop: 200 })).toBe(true);
   });
 });
