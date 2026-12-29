@@ -12,7 +12,7 @@ import { dirname, extname, join, normalize, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { BrowserWindow, Menu, app, ipcMain, net, protocol, screen, shell } from 'electron';
+import { BrowserWindow, Menu, app, ipcMain, nativeTheme, net, protocol, screen, shell } from 'electron';
 import { createLanController } from './lan-server.mjs';
 import { createProxyServer } from './proxy/server.mjs';
 import { createSyncServer } from './sync/server.mjs';
@@ -300,6 +300,9 @@ async function serve(request) {
   }
 }
 
+/** The theme's colors for a light and a dark system, sent by the page and kept for the next start */
+let colors;
+
 // the window's size and position survive restarts (if the saved spot is still on a connected screen)
 const stateFile = () => join(app.getPath('userData'), 'window.json');
 function loadBounds() {
@@ -307,7 +310,7 @@ function loadBounds() {
     const b = JSON.parse(readFileSync(stateFile(), 'utf8'));
     if (!(b.width >= 600 && b.height >= 400)) return null;
     const visible = screen.getAllDisplays().some(({ workArea: a }) => b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 80);
-    return visible ? b : { width: b.width, height: b.height, maximized: b.maximized };
+    return visible ? b : { width: b.width, height: b.height, maximized: b.maximized, colors: b.colors };
   } catch {
     return null;
   }
@@ -315,7 +318,7 @@ function loadBounds() {
 function saveBounds() {
   if (!win || win.isDestroyed()) return;
   try {
-    writeFileSync(stateFile(), JSON.stringify({ ...(win.isMaximized() || win.isMinimized() || win.isFullScreen() ? win.getNormalBounds() : win.getBounds()), maximized: win.isMaximized() }));
+    writeFileSync(stateFile(), JSON.stringify({ ...(win.isMaximized() || win.isMinimized() || win.isFullScreen() ? win.getNormalBounds() : win.getBounds()), maximized: win.isMaximized(), colors }));
   } catch {
     /* read-only profile: ignore */
   }
@@ -323,6 +326,7 @@ function saveBounds() {
 
 function createWindow() {
   const saved = loadBounds();
+  colors ??= saved?.colors;
   win = new BrowserWindow({
     width: saved?.width ?? 1400,
     height: saved?.height ?? 900,
@@ -331,7 +335,7 @@ function createWindow() {
     minHeight: 600,
     title: 'PaperBridge',
     icon: join(here, 'build', 'icon.png'),
-    backgroundColor: '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? (colors?.dark.surface ?? '#1b1d22') : (colors?.light.surface ?? '#f4f6f8'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(here, 'preload.cjs'),
@@ -399,6 +403,11 @@ app.whenReady().then(async () => {
   info = { proxyUrl: proxy.url, proxyToken: proxy.token, version: app.getVersion(), platform: process.platform };
   ipcMain.on('paperbridge:info', (event) => {
     event.returnValue = info;
+  });
+  ipcMain.on('paperbridge:colors', (_event, now) => win?.setBackgroundColor(now.surface));
+  ipcMain.on('paperbridge:remember-colors', (_event, both) => {
+    colors = both;
+    saveBounds();
   });
   ipcMain.handle('paperbridge:lan-status', () => lan.getStatus());
   ipcMain.handle('paperbridge:lan-configure', (_event, opts) => lan.configure(opts));

@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -64,6 +65,24 @@ public class MainActivity extends AppCompatActivity {
     private final List<PendingPdf> pendingPdfs = new ArrayList<>();
     private volatile boolean pageReady = false;
     private long lastBackPressMs = 0L;
+
+    /** System bar and page colors of the web app's theme (ShellColors in src/lib/desktop.ts) */
+    private static final class ShellColors {
+        /** chrome is dark, so the icons on the system bars are light */
+        final boolean dark;
+        final int chrome;
+        final int surface;
+
+        ShellColors(boolean dark, String chrome, String surface) {
+            this.dark = dark;
+            this.chrome = Color.parseColor(chrome);
+            this.surface = Color.parseColor(surface);
+        }
+
+        ShellColors(JSONObject o) throws JSONException {
+            this(o.getBoolean("dark"), o.getString("chrome"), o.getString("surface"));
+        }
+    }
 
     private static final class PendingPdf {
         final String name;
@@ -107,13 +126,20 @@ public class MainActivity extends AppCompatActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         boolean isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
-        int initChrome = Color.parseColor(isNight ? "#14161A" : "#EAEDF2");
-        int initSurface = Color.parseColor(isNight ? "#1B1E23" : "#F5F6F8");
+        // The theme used last time, so the app doesn't flash another color while the page loads
+        String remembered = getSharedPreferences("look", MODE_PRIVATE).getString("colors", null);
+        ShellColors init = new ShellColors(isNight, isNight ? "#131519" : "#EAEDF2", isNight ? "#1B1D22" : "#F4F6F8");
+        if (remembered != null) {
+            try {
+                init = new ShellColors(new JSONObject(remembered).getJSONObject(isNight ? "dark" : "light"));
+            } catch (JSONException ignored) {
+            }
+        }
         WindowInsetsControllerCompat initInsetsController =
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (initInsetsController != null) {
-            initInsetsController.setAppearanceLightStatusBars(!isNight);
-            initInsetsController.setAppearanceLightNavigationBars(!isNight);
+            initInsetsController.setAppearanceLightStatusBars(!init.dark);
+            initInsetsController.setAppearanceLightNavigationBars(!init.dark);
         }
 
         proxyServer = new LocalProxyServer();
@@ -127,10 +153,10 @@ public class MainActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        rootContainer.setBackgroundColor(initChrome);
+        rootContainer.setBackgroundColor(init.chrome);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(initSurface);
+        webView.setBackgroundColor(init.surface);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -411,21 +437,25 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
-        public void setChromeTheme(boolean dark, String chromeHex) {
+        public void rememberShellColors(String json) {
+            getSharedPreferences("look", MODE_PRIVATE).edit().putString("colors", json).apply();
+        }
+
+        @JavascriptInterface
+        public void setShellColors(String json) {
             runOnUiThread(() -> {
                 try {
-                    int color = Color.parseColor(chromeHex != null && !chromeHex.isEmpty() ? chromeHex : (dark ? "#14161A" : "#EAEDF2"));
-                    int surface = Color.parseColor(dark ? "#1B1E23" : "#F5F6F8");
-                    if (rootContainer != null) rootContainer.setBackgroundColor(color);
-                    if (webView != null) webView.setBackgroundColor(surface);
+                    ShellColors now = new ShellColors(new JSONObject(json));
+                    if (rootContainer != null) rootContainer.setBackgroundColor(now.chrome);
+                    if (webView != null) webView.setBackgroundColor(now.surface);
                     if (Build.VERSION.SDK_INT < 35) {
                         getWindow().setStatusBarColor(Color.TRANSPARENT);
                         getWindow().setNavigationBarColor(Color.TRANSPARENT);
                     }
                     WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
                     if (controller != null) {
-                        controller.setAppearanceLightStatusBars(!dark);
-                        controller.setAppearanceLightNavigationBars(!dark);
+                        controller.setAppearanceLightStatusBars(!now.dark);
+                        controller.setAppearanceLightNavigationBars(!now.dark);
                     }
                 } catch (Exception ignored) {
                 }
