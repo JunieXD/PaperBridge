@@ -4,8 +4,9 @@ import { useReader, type TranslateJob } from '../../store/reader';
 import { useSettings } from '../../store/settings';
 import { openSettings } from '../../lib/nav';
 import { LANGUAGES, type LangCode } from '../../providers/types';
+import { createStreamSmoother, type StreamSmoother } from '../../lib/chatStream';
 import { Icon } from '../Icon';
-import { Markdown } from '../Markdown';
+import { Markdown, StreamingMarkdown } from '../Markdown';
 
 interface Entry {
   job: TranslateJob;
@@ -20,26 +21,16 @@ async function explain(text: string, signal: AbortSignal, onDelta: (s: string) =
   const s = useSettings.getState();
   const title = useReader.getState().title;
   let out = '';
-  let raf = 0;
-  try {
-    for await (const d of provider.chat({
-      signal,
-      temperature: cfg.temperature ?? 0.3,
-      messages: [
-        { role: 'system', content: fillTemplate(s.prompts.explainSystem, { to: langLabel(s.targetLang) }) },
-        { role: 'user', content: `Paper: ${title}\n\nSelected passage:\n"""\n${text}\n"""` },
-      ],
-    })) {
-      out += d;
-      if (!raf) {
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          onDelta(out);
-        });
-      }
-    }
-  } finally {
-    if (raf) cancelAnimationFrame(raf);
+  for await (const d of provider.chat({
+    signal,
+    temperature: cfg.temperature ?? 0.3,
+    messages: [
+      { role: 'system', content: fillTemplate(s.prompts.explainSystem, { to: langLabel(s.targetLang) }) },
+      { role: 'user', content: `Paper: ${title}\n\nSelected passage:\n"""\n${text}\n"""` },
+    ],
+  })) {
+    out += d;
+    onDelta(out);
   }
   return out;
 }
@@ -51,9 +42,12 @@ export function TranslatePanel() {
   const [history, setHistory] = useState<Entry[]>([]);
   const [manual, setManual] = useState('');
   const ctrlRef = useRef<AbortController | null>(null);
+  const smootherRef = useRef<StreamSmoother | null>(null);
 
   const run = (j: TranslateJob, bypassCache = false) => {
     ctrlRef.current?.abort();
+    smootherRef.current?.stop();
+    smootherRef.current = null;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     let providerName = '';
@@ -66,20 +60,37 @@ export function TranslatePanel() {
     setHistory((h) => [entry, ...h.filter((e) => e.job.id !== j.id)].slice(0, 30));
     const update = (patch: Partial<Entry>) =>
       setHistory((h) => h.map((e) => (e.job.id === j.id ? { ...e, ...patch } : e)));
-    const onDelta = (output: string) => update({ output });
+    const smoother = createStreamSmoother((output) => update({ output }));
+    smootherRef.current = smoother;
+    const onDelta = (full: string) => smoother.setTarget(full);
     const p =
       j.mode === 'explain'
         ? explain(j.text, ctrl.signal, onDelta)
         : translateText(j.text, { docId, docTitle: title, signal: ctrl.signal, onDelta, bypassCache });
     p.then(
-      (output) => update({ output, status: 'done' }),
-      (e) => update({ status: 'error', error: describeError(e) }),
+      (output) => {
+        smoother.stop();
+        if (smootherRef.current === smoother) smootherRef.current = null;
+        update({ output, status: 'done' });
+      },
+      (e) => {
+        smoother.stop();
+        if (smootherRef.current === smoother) smootherRef.current = null;
+        update({ status: 'error', error: describeError(e) });
+      },
     );
   };
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (job && run(job)), [job?.id]);
-  useEffect(() => () => ctrlRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      ctrlRef.current?.abort();
+      smootherRef.current?.stop();
+      smootherRef.current = null;
+    },
+    [],
+  );
 
   const [current, ...older] = history;
 
@@ -181,7 +192,7 @@ function EntryView({ entry, compact, onRetry }: { entry: Entry; compact?: boolea
       )}
       <div style={{ marginTop: 10 }}>
         {entry.job.mode === 'explain' ? (
-          entry.output && <Markdown text={entry.output} />
+          entry.output && (entry.status === 'running' ? <StreamingMarkdown text={entry.output} /> : <Markdown text={entry.output} />)
         ) : (
           <div className="result" style={{ whiteSpace: 'pre-wrap' }}>
             {entry.output}

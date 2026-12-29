@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { db, uid, type ChatRecord } from '../../db/db';
 import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
@@ -36,7 +36,7 @@ import {
 } from '../../lib/chatImage';
 import { buildChatSystemPrompt, CHAT_MODE_TEMPERATURE } from '../../lib/chatPrompt';
 import { extractSelectionTextFromRange, formatQuotedFollowUp } from '../../lib/chatQuote';
-import { splitStreamingMarkdown } from '../../lib/chatStream';
+import { createStreamSmoother, type StreamSmoother } from '../../lib/chatStream';
 import { filterChatTurns, groupMessagesIntoTurns, resolveStickToBottom, type ChatTurn } from '../../lib/chatTurns';
 import { isTouchTabletOrMobile } from '../../lib/perf';
 import { getDocumentPages } from '../../pdf/loader';
@@ -46,7 +46,7 @@ import { useReader } from '../../store/reader';
 import { useSettings, type ChatContextMode } from '../../store/settings';
 import { useTabs } from '../../store/tabs';
 import { Icon } from '../Icon';
-import { Markdown } from '../Markdown';
+import { Markdown, StreamingMarkdown } from '../Markdown';
 
 const preloadMarkdownBody = () => void import('../MarkdownBody');
 
@@ -69,13 +69,46 @@ interface EphemeralSubSession {
   returnScrollTop: number;
 }
 
-const StreamingMarkdown = memo(function StreamingMarkdown({ text }: { text: string }) {
-  const { stable, tail } = useMemo(() => splitStreamingMarkdown(text), [text]);
+class StreamChannel {
+  private text = '';
+  private listeners = new Set<() => void>();
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = () => this.text;
+
+  set(next: string) {
+    if (next === this.text) return;
+    this.text = next;
+    for (const listener of this.listeners) listener();
+  }
+}
+
+const LiveStreamBubble = memo(function LiveStreamBubble({
+  channel,
+  stage,
+}: {
+  channel: StreamChannel;
+  stage: 'context' | 'waiting' | null;
+}) {
+  const text = useSyncExternalStore(channel.subscribe, channel.getSnapshot, channel.getSnapshot);
   return (
-    <>
-      {stable && <Markdown text={stable} />}
-      <Markdown text={tail} />
-    </>
+    <div className="msg assistant">
+      <div className="bubble">
+        {text ? (
+          <StreamingMarkdown text={text} />
+        ) : (
+          <span className="hint">
+            <span className="spinner" /> {stage === 'context' ? '正在准备论文上下文…' : '正在思考…'}
+          </span>
+        )}
+      </div>
+    </div>
   );
 });
 
@@ -286,8 +319,9 @@ export function ChatPanel() {
   const [input, setInput] = useState('');
   const [pendingState, setPendingState] = useState<{ docId: string | null; images: ChatImage[] }>({ docId: null, images: [] });
   const [previewState, setPreviewState] = useState<{ docId: string | null; img: ChatImage } | null>(null);
-  const [streaming, setStreaming] = useState<string | null>(null);
-  const [streamStage, setStreamStage] = useState<'context' | 'waiting' | 'streaming' | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamChannel] = useState(() => new StreamChannel());
+  const [streamStage, setStreamStage] = useState<'context' | 'waiting' | null>(null);
   const [error, setError] = useState('');
   const [navOpen, setNavOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -379,7 +413,7 @@ export function ChatPanel() {
   const isAtBottomRef = useRef(true);
   const prevScrollTopRef = useRef(0);
   const activeTurnRef = useRef(1);
-  const streamRafRef = useRef(0);
+  const smootherRef = useRef<StreamSmoother | null>(null);
   const scrollRafRef = useRef(0);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendRef = useRef<(text: string, forceFullText?: boolean, overrideImages?: ChatImage[]) => Promise<void>>(async () => {});
@@ -491,7 +525,10 @@ export function ChatPanel() {
   const exitSubSession = useCallback(() => {
     ctrlRef.current?.abort();
     ctrlRef.current = null;
-    setStreaming(null);
+    smootherRef.current?.stop();
+    smootherRef.current = null;
+    streamChannel.set('');
+    setIsStreaming(false);
     setStreamStage(null);
     setError('');
     setPendingImages([]);
@@ -503,12 +540,15 @@ export function ChatPanel() {
     setSubStackState((cur) =>
       cur.docId === docId && cur.frames.length > 0 ? { docId, frames: cur.frames.slice(0, -1) } : cur,
     );
-  }, [docId, setPendingImages, subStack]);
+  }, [docId, setPendingImages, streamChannel, subStack]);
 
   const exitAllSubSessions = useCallback(() => {
     ctrlRef.current?.abort();
     ctrlRef.current = null;
-    setStreaming(null);
+    smootherRef.current?.stop();
+    smootherRef.current = null;
+    streamChannel.set('');
+    setIsStreaming(false);
     setStreamStage(null);
     setError('');
     setPendingImages([]);
@@ -518,7 +558,7 @@ export function ChatPanel() {
     const rootScroll = subStack[0]?.returnScrollTop;
     pendingRestoreScrollRef.current = rootScroll !== undefined ? { docId, scrollTop: rootScroll } : null;
     setSubStackState({ docId: null, frames: [] });
-  }, [docId, setPendingImages, subStack]);
+  }, [docId, setPendingImages, streamChannel, subStack]);
 
   useEffect(() => {
     if (!subSession) return;
@@ -755,30 +795,40 @@ export function ChatPanel() {
     return () => cancelAnimationFrame(raf);
   }, [chatVisible, chatScope, snapToLatest]);
 
+  const pinBottomOnly = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    if (el.scrollTop + el.clientHeight < el.scrollHeight) {
+      el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+    }
+  }, []);
+
   // Keep pinned to the bottom as async Dexie data, lazy Markdown/KaTeX, images, or streaming expand height.
   useEffect(() => {
     if (!chatVisible || typeof ResizeObserver === 'undefined') return;
     const inner = listInnerRef.current;
     if (!inner) return;
     const ro = new ResizeObserver(() => {
-      if (stickToBottomRef.current) snapToLatest();
+      if (stickToBottomRef.current) pinBottomOnly();
     });
     ro.observe(inner);
     return () => ro.disconnect();
-  }, [chatVisible, snapToLatest]);
+  }, [chatVisible, pinBottomOnly]);
 
   // Only follow the bottom automatically when the user has not scrolled up to read earlier turns.
   useEffect(() => {
     if (!chatVisible || !stickToBottomRef.current) return;
     snapToLatest();
-  }, [displayMessages.length, streaming, chatVisible, snapToLatest]);
+  }, [displayMessages.length, isStreaming, chatVisible, snapToLatest]);
 
   useEffect(
     () => () => {
       ctrlRef.current?.abort();
       compactCtrlRef.current?.abort();
+      smootherRef.current?.stop();
+      smootherRef.current = null;
       if (pinnedSaveTimerRef.current) clearTimeout(pinnedSaveTimerRef.current);
-      if (streamRafRef.current) cancelAnimationFrame(streamRafRef.current);
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     },
@@ -1019,11 +1069,14 @@ export function ChatPanel() {
           .join('\n');
     let out = '';
     let requestHasImages = attached.length > 0;
+    const smoother = createStreamSmoother((displayed) => streamChannel.set(displayed));
+    smootherRef.current = smoother;
     stickToBottomRef.current = true;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
+    streamChannel.set('');
+    setIsStreaming(true);
     setStreamStage(effectiveCtxMode !== 'none' ? 'context' : 'waiting');
-    setStreaming('');
     if (!overrideImages) setPendingImages([]);
     setInput('');
     try {
@@ -1125,13 +1178,7 @@ export function ChatPanel() {
           temperature: llm.cfg.temperature ?? CHAT_MODE_TEMPERATURE[mode],
         })) {
           out += d;
-          if (!streamRafRef.current) {
-            streamRafRef.current = requestAnimationFrame(() => {
-              streamRafRef.current = 0;
-              setStreamStage('streaming');
-              setStreaming(out);
-            });
-          }
+          smoother.push(d);
         }
       };
 
@@ -1172,10 +1219,9 @@ export function ChatPanel() {
         setError(formatChatErrorWithVisionHint(describeError(e), requestHasImages));
       }
     } finally {
-      if (streamRafRef.current) {
-        cancelAnimationFrame(streamRafRef.current);
-        streamRafRef.current = 0;
-      }
+      smoother.stop();
+      if (smootherRef.current === smoother) smootherRef.current = null;
+      streamChannel.set('');
       if (out) {
         const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
         if (activeSub) {
@@ -1191,7 +1237,7 @@ export function ChatPanel() {
           void runCompaction(id, nextMessages, existingMemorySummary, existingMemoryCovered, false);
         }
       }
-      setStreaming(null);
+      setIsStreaming(false);
       setStreamStage(null);
       ctrlRef.current = null;
     }
@@ -1225,10 +1271,14 @@ export function ChatPanel() {
   const displayActiveTurn = Math.min(Math.max(1, activeTurn), Math.max(1, turns.length));
   const showFloatNav = turns.length >= 2 || (!isAtBottom && turns.length > 0);
   const coveredCount = chat?.memoryCoveredCount ?? 0;
-  const manualCompactPlan = evaluateCompactionPlan(messages, coveredCount, {
-    mode: chatCompactionMode,
-    manual: true,
-  });
+  const manualCompactPlan = useMemo(
+    () =>
+      evaluateCompactionPlan(messages, coveredCount, {
+        mode: chatCompactionMode,
+        manual: true,
+      }),
+    [messages, coveredCount, chatCompactionMode],
+  );
   const coveredTurns = Math.floor(coveredCount / 2);
   const activeTrace = chat && lastTraceState?.chatId === chat.id ? lastTraceState.trace : null;
   const pinnedRulesValue = chat
@@ -1277,7 +1327,7 @@ export function ChatPanel() {
               setNavOpen(false);
               setMemoryOpen(false);
             }}
-            disabled={streaming !== null}
+            disabled={isStreaming}
             aria-label="对话"
           >
             {!chat && <option value="">新对话</option>}
@@ -1323,7 +1373,7 @@ export function ChatPanel() {
               setNavOpen(false);
               setMemoryOpen(false);
             }}
-            disabled={streaming !== null}
+            disabled={isStreaming}
           >
             <Icon name="plus" size={14} /> 新对话
           </button>
@@ -1331,7 +1381,7 @@ export function ChatPanel() {
             <button
               type="button"
               className="icon-btn sm-ico"
-              disabled={streaming !== null}
+              disabled={isStreaming}
               title="删除此对话"
               onClick={() => {
                 if (confirm('删除此对话？')) {
@@ -1369,7 +1419,7 @@ export function ChatPanel() {
             <button
               type="button"
               className="btn sm"
-              disabled={streaming !== null || compactingChatId !== null || !manualCompactPlan.shouldCompact}
+              disabled={isStreaming || compactingChatId !== null || !manualCompactPlan.shouldCompact}
               onClick={() => void runCompaction(chat.id, messages, chat.memorySummary, coveredCount, true)}
             >
               {compactingChatId === chat.id ? '压缩中…' : '立即压缩'}
@@ -1378,7 +1428,7 @@ export function ChatPanel() {
               <button
                 type="button"
                 className="btn ghost sm"
-                disabled={streaming !== null}
+                disabled={isStreaming}
                 onClick={() => {
                   if (compactCtrlRef.current) compactCtrlRef.current.abort();
                   void db.chats.update(chat.id, { memorySummary: '', memoryCoveredCount: 0, updatedAt: Date.now() });
@@ -1399,7 +1449,7 @@ export function ChatPanel() {
               rows={2}
               placeholder="可选：例如「推导不要跳步」「先给结论再证明」「公式全部用 LaTeX」"
               value={pinnedRulesValue}
-              disabled={streaming !== null}
+              disabled={isStreaming}
               onChange={(e) => {
                 const val = e.target.value;
                 const cid = chat.id;
@@ -1477,7 +1527,7 @@ export function ChatPanel() {
           onMouseUp={() => setTimeout(captureChatSelection, 0)}
         >
           <div className="chat-list-inner" ref={listInnerRef}>
-          {displayMessages.length === 0 && streaming === null && (
+          {displayMessages.length === 0 && !isStreaming && (
             <div className="empty" style={{ paddingTop: 16 }}>
               {subSession ? (
                 <p>
@@ -1509,19 +1559,7 @@ export function ChatPanel() {
               onPreviewImg={setPreviewImg}
             />
           ))}
-          {streaming !== null && (
-            <div className="msg assistant">
-              <div className="bubble">
-                {streaming ? (
-                  <StreamingMarkdown text={streaming} />
-                ) : (
-                  <span className="hint">
-                    <span className="spinner" /> {streamStage === 'context' ? '正在准备论文上下文…' : '正在思考…'}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
+          {isStreaming && <LiveStreamBubble channel={streamChannel} stage={streamStage} />}
           {error && (
             <div className="error-box">
               {error}
@@ -1572,11 +1610,11 @@ export function ChatPanel() {
             {!isAtBottom && (
               <button
                 type="button"
-                className={`chat-float-btn latest${streaming !== null ? ' live' : ''}`}
+                className={`chat-float-btn latest${isStreaming ? ' live' : ''}`}
                 title="回到底部最新内容"
                 onClick={() => scrollToBottom(true)}
               >
-                {streaming !== null ? '● 生成中 ↓' : '↓ 最新'}
+                {isStreaming ? '● 生成中 ↓' : '↓ 最新'}
               </button>
             )}
           </div>
@@ -1612,7 +1650,7 @@ export function ChatPanel() {
             </div>
             <div className="quick-actions">
               {FIGURE_QUICK_PROMPTS.map((q) => (
-                <button key={q.label} className="chip" disabled={streaming !== null} onClick={() => void send(q.prompt)}>
+                <button key={q.label} className="chip" disabled={isStreaming} onClick={() => void send(q.prompt)}>
                   <Icon name="sparkle" size={11} /> {q.label}
                 </button>
               ))}
@@ -1622,7 +1660,7 @@ export function ChatPanel() {
         {!subSession && messages.length > 0 && pendingImages.length === 0 && (
           <div className="quick-actions">
             {QUICK.slice(0, 4).map((q) => (
-              <button key={q.label} className="chip" disabled={streaming !== null} onClick={() => void send(q.prompt, true)}>
+              <button key={q.label} className="chip" disabled={isStreaming} onClick={() => void send(q.prompt, true)}>
                 {q.label}
               </button>
             ))}
@@ -1652,14 +1690,14 @@ export function ChatPanel() {
           <button
             type="button"
             className={`icon-btn${cropMode ? ' active' : ''}`}
-            disabled={!pdf || streaming !== null}
+            disabled={!pdf || isStreaming}
             title={cropMode ? '退出框选图表' : '框选图表提问（支持画框标注）'}
             aria-label="框选图表提问"
             onClick={toggleCropMode}
           >
             <Icon name="crop" size={16} />
           </button>
-          {streaming !== null ? (
+          {isStreaming ? (
             <button type="button" className="icon-btn" title="停止" onClick={() => ctrlRef.current?.abort()}>
               <Icon name="stop" />
             </button>
@@ -1712,7 +1750,7 @@ export function ChatPanel() {
             <button
               type="button"
               className="btn sm"
-              disabled={streaming !== null}
+              disabled={isStreaming}
               title={
                 subDepth === 0
                   ? '开启临时子会话深入追问（自动带入当前上下文与所选内容，退出后静默删除）'
