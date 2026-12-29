@@ -112,7 +112,7 @@ function Login() {
         <label className="field">
           <span>服务器地址</span>
           <span className="line">
-            <input className="input" value={server} onChange={(e) => setDraft({ serverInput: e.target.value })} placeholder="https://your-server:9999" />
+            <input className="input" value={server} onChange={(e) => setDraft({ serverInput: e.target.value })} placeholder="https://your-server.com" />
             <button type="button" className="btn" disabled={busy || !server.trim()} onClick={() => void check()}>
               检查
             </button>
