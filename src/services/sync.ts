@@ -3,7 +3,7 @@ import { desktop } from '../lib/desktop';
 import { hasWebCryptoSubtle, sha256HexAsync } from '../lib/sha256';
 import { useLibrary } from '../store/library';
 import { useReader } from '../store/reader';
-import { normalizeChatSystem, useSettings, type Settings } from '../store/settings';
+import { isMirroringSettings, normalizeChatSystem, useSettings, type Settings } from '../store/settings';
 import { emptyDirty, emptyTombstones, useSync, type BlobUploadItem, type DirtyMap, type PdfPrefetchMode, type SyncTable, type TombstoneMap, type TombstoneTable } from '../store/sync';
 import { useTabs } from '../store/tabs';
 
@@ -139,7 +139,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
       if (timedOut) throw new Error('网络请求超时，请检查网络连接后重试');
       throw e instanceof Error ? e : new DOMException('Aborted', 'AbortError');
     }
-    throw e;
+    throw new Error('连不上服务器，检查一下网络和地址');
   } finally {
     clearTimeout(timer);
     ext?.removeEventListener('abort', onExtAbort);
@@ -1292,10 +1292,17 @@ export function initAutoSync() {
   useSettings.subscribe((cur, prev) => {
     if (isHooksSuppressed()) return;
     const changed = SYNCED_SETTING_KEYS.some((k) => JSON.stringify(cur[k]) !== JSON.stringify(prev[k]));
-    if (changed) {
-      useSync.getState().markSettingsDirty(Date.now());
-      scheduleAutoSync(2500);
+    if (!changed) return;
+    let updatedAt = Date.now();
+    if (isMirroringSettings()) {
+      // Another window made this change. If it still has to upload it, take that over with the same timestamp, as that
+      // window may close first; what it pulled from the server needs no upload.
+      const other = JSON.parse(localStorage.getItem(useSync.persist.getOptions().name!) ?? 'null')?.state;
+      if (!other?.dirtySettings) return;
+      updatedAt = other.settingsUpdatedAt;
     }
+    useSync.getState().markSettingsDirty(updatedAt);
+    scheduleAutoSync(2500);
   });
 
   // Initial sync shortly after load + fast lightweight polling + online/visibility resume

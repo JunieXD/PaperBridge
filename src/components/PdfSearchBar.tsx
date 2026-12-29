@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef } from 'react';
 import { buildPageSearchIndex, searchPageIndex, type PageSearchIndex, type PdfSearchMatch } from '../lib/pdfSearch';
 import type { PDFDocumentProxy } from '../pdf/loader';
 import { useReader } from '../store/reader';
-import { Icon } from './Icon';
+import { Icon } from '../ui/Icon';
+import { usePresence } from '../ui/usePresence';
 
 const indexCache = new WeakMap<PDFDocumentProxy, Map<number, PageSearchIndex>>();
 
@@ -133,57 +134,48 @@ export function PdfSearchBar() {
     void jumpToMatch(matches[next]);
   };
 
-  if (!searchOpen || !pdf) return null;
+  const { mounted, state } = usePresence(searchOpen && !!pdf);
+  if (!mounted) return null;
 
   return (
-    <div className="pdf-search-bar" role="search" aria-label="PDF 全文搜索">
-      <Icon name="search" size={14} />
-      <input
-        ref={inputRef}
-        className="pdf-search-input"
-        placeholder="搜索全文关键词…"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            stepMatch(e.shiftKey ? -1 : 1);
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            closeSearch();
-          }
-        }}
-      />
-      {indexing && <span className="spinner" style={{ width: 12, height: 12 }} />}
-      <span className="pdf-search-count">
-        {!query.trim() ? '' : matches.length > 0 ? `${Math.max(1, activeIndex + 1)} / ${matches.length}` : indexing ? '搜索中' : '无匹配'}
-      </span>
-      <button
-        className={`btn ghost sm${caseSensitive ? ' active' : ''}`}
-        style={caseSensitive ? { background: 'var(--accent-soft)', color: 'var(--accent)' } : undefined}
-        title="区分大小写"
-        onClick={() => setCaseSensitive(!caseSensitive)}
-      >
-        Aa
+    <div className="findbar" role="search" aria-label="查找" data-state={state}>
+      <div className="search">
+        <Icon name="search" size="sm" />
+        <input
+          ref={inputRef}
+          placeholder="查找原文"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              stepMatch(e.shiftKey ? -1 : 1);
+            } else if (e.key === 'Escape') {
+              // 只关查找。再往外传，阅读页会接着退出沉浸或者收起笔
+              e.stopPropagation();
+              closeSearch();
+            }
+          }}
+        />
+        {indexing && <span className="spin" />}
+        <span className="hint num">{!query.trim() ? '' : matches.length ? `${Math.max(1, activeIndex + 1)} / ${matches.length}` : indexing ? '' : '没有找到'}</span>
+        <button type="button" className="tool" aria-label="区分大小写" data-tip="区分大小写" aria-pressed={caseSensitive} onClick={() => setCaseSensitive(!caseSensitive)}>
+          Aa
+        </button>
+      </div>
+      <button type="button" className="tool" aria-label="上一个" data-tip="上一个 (Shift+Enter)" disabled={!matches.length} onClick={() => stepMatch(-1)}>
+        <Icon name="up" />
       </button>
-      <button className="icon-btn sm-ico" title="上一个 (Shift+Enter)" disabled={!matches.length} onClick={() => stepMatch(-1)}>
-        <Icon name="up" size={14} />
+      <button type="button" className="tool" aria-label="下一个" data-tip="下一个 (Enter)" disabled={!matches.length} onClick={() => stepMatch(1)}>
+        <Icon name="down" />
       </button>
-      <button className="icon-btn sm-ico" title="下一个 (Enter)" disabled={!matches.length} onClick={() => stepMatch(1)}>
-        <Icon name="down" size={14} />
-      </button>
-      {viewMode === 'translated' && (
-        <button
-          className="btn ghost sm"
-          style={{ color: 'var(--accent)' }}
-          title="页内搜索定位原文位置，点击切换为双栏查看高亮"
-          onClick={() => setViewMode('dual')}
-        >
-          切至双栏看高亮
+      {viewMode === 'translated' && matches.length > 0 && (
+        <button type="button" className="btn quiet sm" onClick={() => setViewMode('dual')}>
+          在原文上看
         </button>
       )}
-      <button className="icon-btn sm-ico" title="关闭搜索 (Esc)" onClick={() => closeSearch()}>
-        <Icon name="close" size={14} />
+      <button type="button" className="tool" aria-label="关闭查找" data-tip="关闭 (Esc)" onClick={closeSearch}>
+        <Icon name="close" />
       </button>
     </div>
   );

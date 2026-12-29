@@ -5,7 +5,7 @@ const MarkdownBody = lazy(() => import('./MarkdownBody'));
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
-    <Suspense fallback={<div className="result" style={{ whiteSpace: 'pre-wrap' }}>{text}</div>}>
+    <Suspense fallback={<div className="prose keep">{text}</div>}>
       <MarkdownBody text={text} />
     </Suspense>
   );

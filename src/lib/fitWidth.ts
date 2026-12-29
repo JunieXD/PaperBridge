@@ -1,5 +1,6 @@
-export const FIT_VIEWER_PAD_X = 36;
-export const FIT_DUAL_GAP = 14;
+export const PAGE_GAP = 14;
+/** 自动缩放时，单页放到这么大为止：10pt 的正文约 16px，再大反而要来回扫 */
+export const COMFORT_SCALE = 1.62;
 export const MIN_READER_SCALE = 0.5;
 export const MAX_READER_SCALE = 4;
 
@@ -8,20 +9,16 @@ export function clampReaderScale(scale: number): number {
 }
 
 export function computeFitWidthScale(opts: {
-  viewerWidth: number;
+  /** 论文区域里能用的宽度，已经去掉四周的留白 */
+  width: number;
   pageWidth: number;
   cols: 1 | 2;
   maxScale?: number;
 }): number | null {
-  const { viewerWidth, pageWidth, cols, maxScale } = opts;
-  if (!(viewerWidth > 100) || !(pageWidth > 0)) return null;
-  const avail = viewerWidth - FIT_VIEWER_PAD_X - (cols - 1) * FIT_DUAL_GAP;
-  if (avail <= 100) return null;
-  let raw = avail / (cols * pageWidth);
-  if (maxScale !== undefined && Number.isFinite(maxScale)) {
-    raw = Math.min(raw, maxScale);
-  }
-  return clampReaderScale(raw);
+  const { width, pageWidth, cols, maxScale = MAX_READER_SCALE } = opts;
+  const free = width - (cols - 1) * PAGE_GAP;
+  if (!(free > 100) || !(pageWidth > 0)) return null;
+  return clampReaderScale(Math.min(free / (cols * pageWidth), maxScale));
 }
 
 /**

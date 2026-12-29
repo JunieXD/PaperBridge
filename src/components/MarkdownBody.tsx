@@ -1,12 +1,12 @@
-import 'katex/dist/katex.min.css';
+import '../styles/math.css';
 import { memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { normaliseMath, remarkSafeInlineTags } from '../lib/markdownPlugins';
+import { normaliseMath, remarkKeepPunctuation, remarkSafeInlineTags } from '../lib/markdownPlugins';
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeInlineTags];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeInlineTags, remarkKeepPunctuation];
 const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]['rehypePlugins'] = [
   [rehypeKatex, { throwOnError: false, strict: 'ignore' }],
 ];
@@ -25,7 +25,7 @@ const MD_COMPONENTS: Components = {
 
 function MarkdownBodyImpl({ text }: { text: string }) {
   return (
-    <div className="result">
+    <div className="prose">
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={MD_COMPONENTS}>
         {normaliseMath(text)}
       </ReactMarkdown>

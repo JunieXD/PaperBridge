@@ -4,7 +4,8 @@ import type { ReadStatus } from '../db/db';
 
 export type ViewKind = 'all' | 'recent' | 'unfiled' | 'duplicates' | 'trash' | 'collection' | 'tag';
 export type SortKey = 'lastOpened' | 'added' | 'title' | 'year' | 'author';
-export type ListLayout = 'table' | 'list';
+/** `auto` follows the active style; the other two are explicit choices. */
+export type ListLayout = 'auto' | 'table' | 'list';
 export type StatusFilter = 'all' | ReadStatus;
 
 export interface LibraryView {
@@ -40,7 +41,6 @@ interface LibraryStore {
   toggleOnlyNoPdf: () => void;
   clearFilters: () => void;
   setColExpanded: (id: string, open: boolean) => void;
-  toggleColExpanded: (id: string) => void;
   select: (id: string | null) => void;
   toggleCheck: (id: string) => void;
   setChecked: (ids: string[]) => void;
@@ -54,7 +54,7 @@ export const useLibrary = create<LibraryStore>()(
       view: { kind: 'all' },
       sort: 'lastOpened',
       sortDesc: true,
-      layout: 'table',
+      layout: 'auto',
       query: '',
       fullText: false,
       statusFilter: 'all',
@@ -75,13 +75,18 @@ export const useLibrary = create<LibraryStore>()(
       toggleOnlyNoPdf: () => set((s) => ({ onlyNoPdf: !s.onlyNoPdf })),
       clearFilters: () => set({ statusFilter: 'all', onlyStarred: false, onlyWithNotes: false, onlyNoPdf: false }),
       setColExpanded: (id, open) => set((s) => ({ expandedCols: { ...s.expandedCols, [id]: open } })),
-      toggleColExpanded: (id) => set((s) => ({ expandedCols: { ...s.expandedCols, [id]: s.expandedCols[id] === false } })),
       select: (selectedId) => set({ selectedId }),
       toggleCheck: (id) => set((s) => ({ checked: s.checked.includes(id) ? s.checked.filter((x) => x !== id) : [...s.checked, id] })),
       setChecked: (checked) => set({ checked }),
     }),
     {
       name: 'paperbridge-library-view',
+      version: 1,
+      // Version 0 always stored its default 'table'; that is what `auto` gives in the same-looking style now.
+      migrate: (persisted, version) => {
+        const p = persisted as Pick<LibraryStore, 'view' | 'sort' | 'sortDesc' | 'layout' | 'expandedCols'>;
+        return version < 1 && p.layout === 'table' ? { ...p, layout: 'auto' as const } : p;
+      },
       partialize: (s) => ({
         view: s.view,
         sort: s.sort,

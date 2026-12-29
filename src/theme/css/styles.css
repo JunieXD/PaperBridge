@@ -1,0 +1,404 @@
+/* 各风格自己的装饰。能用变量说清的都在 styles/*.ts，这里只放变量说不清的。 */
+@layer style {
+  /* ---------- 原版 */
+  [data-style='classic'] .doctab[aria-selected='true'],
+  [data-style='classic'] .navitem[aria-current] {
+    box-shadow:
+      0 -1px 0 var(--top-line),
+      1px 0 0 var(--top-line),
+      -1px 0 0 var(--top-line);
+  }
+
+  [data-style='classic'] .statusbar {
+    background-color: var(--bg);
+  }
+
+  /* ---------- 留白：标题后面的小箭头平时不显示，移上去有底色就知道能点 */
+  [data-style='plain'] .bar-title .i {
+    opacity: 0;
+    transition: opacity var(--t-1) var(--ease);
+  }
+
+  [data-style='plain'] .bar-title:is(:hover, :focus-visible, [aria-expanded='true']) .i {
+    opacity: 1;
+  }
+
+  [data-style='plain'] :is(.pop, .modal) {
+    --select: var(--fill);
+    --field: var(--fill);
+    --seg-bg: var(--fill);
+    --seg-on: var(--pop);
+  }
+
+  [data-style='plain'][data-mode='dark'] :is(.pop, .modal) {
+    --select: var(--fill-2);
+    --field: var(--fill-2);
+    --seg-on: var(--fill-2);
+  }
+
+  [data-style='plain'] .libinfo[data-open] {
+    margin: 0 20px 20px 0;
+    border-radius: var(--r-pane);
+    background-color: var(--paper);
+  }
+
+  [data-style='plain'][data-mode='dark'] .libinfo {
+    --fill: var(--fill-2);
+    --chip: var(--fill-2);
+    --second: var(--fill-2);
+    --seg-bg: var(--bg);
+    --seg-on: var(--fill-2);
+  }
+
+  /* ---------- Material */
+  [data-style='material'] .seg > button + button {
+    box-shadow: inset 1px 0 0 var(--seg-line);
+  }
+
+  [data-style='material'] .seg > button[aria-pressed='true']:not(:has(> .i))::before {
+    content: '';
+    width: 10px;
+    height: 5px;
+    margin: -3px 2px 0 -2px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    rotate: -45deg;
+  }
+
+  [data-style='material'] .strip {
+    right: 10px;
+    left: auto;
+  }
+
+  @media (min-width: 641px) {
+    [data-style='material'] .desk {
+      --in-r: calc(var(--strip) + 24px);
+      --in-l: var(--pad-desk);
+    }
+  }
+
+  [data-style='material'] .fab {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    height: 56px;
+    margin: 2px 0 14px;
+    padding: 0 20px;
+    border-radius: var(--r-item);
+    background-color: var(--select);
+    color: var(--select-ink);
+    box-shadow: var(--sh-pop);
+    font-weight: var(--w-2);
+  }
+
+  [data-style='material'] .fab:hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
+  }
+
+  [data-style='material'] :is(.navitem u, .stylecard, .seg > button) {
+    position: relative;
+  }
+
+  /* 宽窗口的添加按钮在侧栏顶上；窄窗口侧栏收起来了，浮在右下角 */
+  @media (min-width: 901px) {
+    [data-style='material'] .libbar-add {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    [data-style='material'] .fab {
+      display: none;
+    }
+
+    [data-style='material'] .libbar-add {
+      position: absolute;
+      z-index: 5;
+      right: 16px;
+      bottom: 16px;
+      height: 56px;
+      padding: 0 20px 0 16px;
+      border-radius: var(--r-item);
+      background-color: var(--select);
+      color: var(--select-ink);
+      box-shadow: var(--sh-pop);
+      transition:
+        opacity var(--t-1) var(--ease),
+        scale var(--t-2) var(--ease-out);
+    }
+
+    [data-style='material'] .libmain:has(.bulkbar[data-state='open']) .libbar-add {
+      opacity: 0;
+      scale: 0.8;
+      pointer-events: none;
+    }
+  }
+
+  [data-style='material'] .libbar .search {
+    height: 48px;
+    padding-left: 18px;
+    border-radius: 99px;
+  }
+
+  [data-style='material'] :is(.libside, .settings-nav, .toc) .row {
+    padding-inline: 16px;
+  }
+
+  [data-style='material'] .toc-row > .row {
+    padding-left: calc(28px + var(--depth) * 14px);
+  }
+
+  [data-style='material'] .menu .row {
+    border-radius: calc(var(--r-card) - 6px);
+  }
+
+  /* 按下去时从手指的位置漾开 */
+  .ripple {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .ripple::after {
+    content: '';
+    position: absolute;
+    top: var(--ry);
+    left: var(--rx);
+    width: var(--rd);
+    height: var(--rd);
+    border-radius: 50%;
+    background-color: currentColor;
+    opacity: 0;
+    translate: -50% -50%;
+    animation: ripple 550ms var(--ease-out);
+  }
+
+  @keyframes ripple {
+    from {
+      scale: 0.1;
+      opacity: 0.14;
+    }
+
+    60% {
+      opacity: 0.1;
+    }
+
+    to {
+      scale: 1;
+      opacity: 0;
+    }
+  }
+
+  /* ---------- 浮岛 */
+  [data-style='float'] .nav {
+    justify-self: center;
+    width: max-content;
+    max-width: calc(100% - 28px);
+    height: 46px;
+    margin: calc(var(--gap) + var(--safe-t)) 0 var(--gap);
+    padding: 0 6px;
+    border-radius: calc(var(--r-ctl) + 6px);
+    box-shadow: var(--sh-pane);
+    backdrop-filter: blur(24px) saturate(1.6);
+  }
+
+  [data-style='float'] .nav-end {
+    margin-left: 14px;
+  }
+
+  [data-style='float'] :is(.pop, .strip, .findbar, .floatbar, .bulkbar, .chat-nav) {
+    backdrop-filter: blur(24px) saturate(1.6);
+  }
+
+  /* ---------- 书卷：文武线，一粗一细 */
+  [data-style='book'] :is(.nav, .readerbar) {
+    padding-right: 22px;
+    padding-bottom: 6px;
+    padding-left: 22px;
+    background-image: linear-gradient(var(--ink), var(--ink)), linear-gradient(var(--ink), var(--ink));
+    background-position:
+      50% calc(100% - 3px),
+      50% 100%;
+    background-size:
+      calc(100% - 40px) 2px,
+      calc(100% - 40px) 1px;
+    background-repeat: no-repeat;
+    box-shadow: none;
+  }
+
+  [data-style='book'] .navitem {
+    font-size: 18px;
+    padding: 0 10px;
+  }
+
+  [data-style='book'] .opendoc .navitem {
+    font-size: var(--fs-2);
+  }
+
+  [data-style='book'] :is(.navitem[aria-current], .tool:not(.star):is([aria-pressed='true'], [aria-expanded='true'])) {
+    background-color: transparent;
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  [data-style='book'] :is(.seg > button[aria-pressed='true'], .tabs > button[aria-selected='true']) {
+    font-weight: 700;
+  }
+
+  [data-style='book'] .toc-row > .row[aria-current] {
+    background-color: transparent;
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  [data-style='book'] .toc-row > .row > .row-t {
+    flex: 0 1 auto;
+  }
+
+  [data-style='book'] .toc-dots {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    border-bottom: 1.5px dotted var(--ink-3);
+    translate: 0 0.3em;
+  }
+
+  [data-style='book'] :is(.pane, .pager) {
+    margin-top: 14px;
+  }
+
+  [data-style='book'] .libside .row > .i {
+    display: none;
+  }
+
+  [data-style='book'] .chip {
+    padding: 0 9px;
+  }
+
+  [data-style='book'] .note .quote {
+    line-height: 1.75;
+  }
+
+  /* 自己写的批注用朱批的红 */
+  [data-style='book'][data-mode='light'] .note-mine:not(:placeholder-shown) {
+    color: var(--cinnabar, var(--err));
+  }
+
+  [data-style='book'][data-mode='dark'] .note-mine:not(:placeholder-shown) {
+    color: var(--err);
+  }
+
+  /* ---------- 工作台 */
+  [data-style='work'] .nav {
+    padding-left: 10px;
+    box-shadow: none;
+  }
+
+  [data-style='work'] .libbar {
+    gap: 8px;
+    padding-block: 7px;
+    background-color: var(--bar);
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+
+  [data-style='work'] .libbar :is(.search, .libbar-add, .libbar-view) {
+    height: var(--h);
+  }
+
+  /* 宽窗口里搜索、筛选、添加排成一行 */
+  @media (min-width: 901px) {
+    [data-style='work'] .libbar {
+      flex-wrap: nowrap;
+    }
+
+    [data-style='work'] .libbar-add {
+      order: 3;
+    }
+
+    [data-style='work'] .libbar-row {
+      flex: 0 0 auto;
+      flex-wrap: nowrap;
+    }
+
+    /* 开着详情放不下的时候，没在用的筛选先收起来 */
+    @container (max-width: 980px) {
+      [data-style='work'] .libbar-row .chip:not([aria-pressed='true']),
+      [data-style='work'] .libbar-count {
+        display: none;
+      }
+    }
+  }
+
+  [data-style='work'] .libnote {
+    margin-top: 10px;
+  }
+
+  /* ---------- 墨水屏 */
+  [data-style='ink'] :is(.dot, .swatch::before) {
+    box-shadow: inset 0 0 0 1.5px var(--ink);
+  }
+
+  [data-style='ink'] .note::before {
+    width: 5px;
+    border-radius: 0;
+    background-color: var(--ink);
+  }
+
+  /* 五种颜色在灰度屏上分不开，色块里写上对应的线 */
+  [data-style='ink'] .swatch::before {
+    content: 'A';
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 0;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 15px;
+    line-height: 1;
+    text-decoration: underline solid 2.5px;
+    text-underline-offset: 3px;
+  }
+
+  [data-style='ink'] .swatch[data-c='green']::before { text-decoration: underline double 1.5px; }
+  [data-style='ink'] .swatch[data-c='blue']::before { text-decoration: underline dashed 2px; }
+  [data-style='ink'] .swatch[data-c='pink']::before { text-decoration: underline wavy 1.5px; }
+  [data-style='ink'] .swatch[data-c='purple']::before { text-decoration: underline dotted 2.5px; }
+
+  [data-style='ink'] .swatch[aria-pressed='true']::before {
+    box-shadow: 0 0 0 2px var(--ink);
+  }
+
+  [data-style='ink'] .hl {
+    --mk: var(--paper-ink);
+  }
+
+  [data-style='ink'] .bar-line {
+    height: 7px;
+    border-radius: 4px;
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+
+  [data-style='ink'] .item[aria-selected='true'] {
+    --progress: var(--select-ink);
+    --star: var(--select-ink);
+  }
+
+  [data-style='ink'] .spin {
+    animation-duration: 3s;
+    animation-timing-function: steps(6);
+  }
+
+  [data-style='ink'] :is(.menu .row:focus, .pair:hover, .item:not([aria-selected='true'], [data-checked]):hover) {
+    background-color: var(--hover);
+  }
+
+  [data-style='ink'] .blob[aria-pressed='true'] {
+    outline-width: 3px;
+  }
+}

@@ -1,12 +1,12 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db, type Collection, type DocRecord } from '../../db/db';
+import { db, deleteDocument, type Collection, type DocRecord } from '../../db/db';
 import {
   addToCollection,
   createCollection,
   deleteCollection,
   deleteCollectionAndDocs,
-  emptyTrash,
+  deleteTrashed,
   findDuplicateGroups,
   flattenCollectionTree,
   getDescendantCollectionIds,
@@ -15,6 +15,7 @@ import {
   renameDoc,
   restoreDocs,
   trashDocs,
+  updateMeta,
 } from '../service';
 
 function makeDoc(id: string, overrides: Partial<DocRecord> = {}): DocRecord {
@@ -104,7 +105,7 @@ describe('Zotero library organization (nested collections, trash, duplicates)', 
     expect((await db.docs.get('d3'))?.collectionIds).toEqual([keep.id]);
   });
 
-  it('soft-deletes to trash, restores, and empties trash cleanly', async () => {
+  it('soft-deletes to trash, restores, and permanently deletes only what is still in the trash', async () => {
     await db.docs.bulkAdd([makeDoc('d1'), makeDoc('d2')]);
     await trashDocs(['d1']);
     expect((await db.docs.get('d1'))?.deletedAt).toBeTypeOf('number');
@@ -114,10 +115,31 @@ describe('Zotero library organization (nested collections, trash, duplicates)', 
     expect((await db.docs.get('d1'))?.deletedAt).toBeUndefined();
 
     await trashDocs(['d1']);
-    const removed = await emptyTrash();
+    const removed = await deleteTrashed(['d1', 'd2']);
     expect(removed).toBe(1);
     expect(await db.docs.get('d1')).toBeUndefined();
     expect(await db.docs.get('d2')).toBeDefined();
+  });
+
+  it('refuses to delete a doc that is not in the trash, notes included', async () => {
+    await db.docs.add(makeDoc('r1'));
+    await db.notes.add({ id: 'n1', docId: 'r1', pageIndex: 0, rects: [], quote: 'q', color: 'yellow', comment: '', createdAt: 1, updatedAt: 1 });
+    expect(await deleteDocument('r1')).toBe(false);
+    expect(await db.docs.get('r1')).toBeDefined();
+    expect(await db.notes.get('n1')).toBeDefined();
+    await trashDocs(['r1']);
+    expect(await deleteDocument('r1')).toBe(true);
+    expect(await db.notes.get('n1')).toBeUndefined();
+  });
+
+  it('saves only the edited metadata fields on top of what is stored now', async () => {
+    await db.docs.add(makeDoc('m1', { meta: { title: 'Old', authors: [], type: 'article', venue: 'Old venue', year: 2020 } }));
+    // synced in while the editor still shows the old record
+    await db.docs.update('m1', { meta: { title: 'Old', authors: [], type: 'article', venue: 'New venue', doi: '10.1/new', year: 2020 } });
+    await updateMeta('m1', { title: 'Mine', year: undefined });
+    expect((await db.docs.get('m1'))?.meta).toMatchObject({ title: 'Mine', venue: 'New venue', doi: '10.1/new' });
+    expect((await db.docs.get('m1'))?.meta.year).toBeUndefined();
+    expect((await db.docs.get('m1'))?.title).toBe('Mine');
   });
 
   it('groups duplicate active docs by DOI, bare arXiv id, or normalized title while ignoring trashed docs', () => {

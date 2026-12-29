@@ -1,21 +1,26 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { LibraryPage } from './components/library/LibraryPage';
-import { TabBar } from './components/TabBar';
+import { setImmersed } from './components/reader/immersed';
+import { Nav } from './components/shell/Nav';
+import { StatusBar } from './components/shell/StatusBar';
+import { useCloseDeletedDocs } from './components/shell/useOpenDocs';
 import { listCollectionsSorted } from './db/db';
 import { desktop } from './lib/desktop';
 import { dispatchAndroidBack, type SettingsSection } from './lib/nav';
-import { resolveIsDark, resolvePdfTheme } from './lib/theme';
 import { importPdfBytes, saveConnectorItem, type ConnectorSavePayload } from './library/service';
 import { initAutoSync } from './services/sync';
-import { useSettings } from './store/settings';
 import { usePdfExport } from './store/pdfExport';
 import { useReader } from './store/reader';
 import { useTabs } from './store/tabs';
+import { useTheme } from './theme/runtime';
+import { FeedbackHost } from './ui/FeedbackHost';
+import { startRipples } from './ui/ripple';
+import { Tooltips } from './ui/Tooltips';
 
 const NotesOverview = lazy(() => import('./components/library/NotesOverview').then((m) => ({ default: m.NotesOverview })));
 const PdfExportDialog = lazy(() => import('./components/PdfExportDialog').then((m) => ({ default: m.PdfExportDialog })));
 const Reader = lazy(() => import('./components/Reader').then((m) => ({ default: m.Reader })));
-const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
+const SettingsDialog = lazy(() => import('./components/settings/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
 
 function applyHash(hash: string) {
   const docMatch = hash.match(/^#\/doc\/([^/?]+)(?:\?(.*))?/);
@@ -36,15 +41,26 @@ function applyHash(hash: string) {
   return false;
 }
 
+function Loading({ children }: { children: ReactNode }) {
+  return (
+    <div className="empty">
+      <span className="spin" />
+      <p>{children}</p>
+    </div>
+  );
+}
+
 export default function App() {
   const active = useTabs((s) => s.active);
   const lastDocId = useTabs((s) => s.lastDocId);
-  const focusMode = useReader((s) => s.focusMode);
-  const theme = useSettings((s) => s.theme);
-  const pdfTheme = useSettings((s) => s.pdfTheme);
-  const fontSize = useSettings((s) => s.readerFontSize);
-  const [settingsOpen, setSettingsOpen] = useState<SettingsSection | null>(null);
-  const exportDialogDocId = usePdfExport((s) => s.dialogDocId);
+  const immersed = useReader((s) => s.focusMode) && active.kind === 'doc';
+  const statusBar = useTheme((s) => s.layout.status);
+  // 打开过一次以后就留着，关的时候才有退场动画
+  const [settings, setSettings] = useState<{ open: boolean; section: SettingsSection } | null>(null);
+  const exportDocId = usePdfExport((s) => s.dialogDocId);
+  const [exportDoc, setExportDoc] = useState(exportDocId);
+  if (exportDocId && exportDoc !== exportDocId) setExportDoc(exportDocId);
+  useCloseDeletedDocs();
 
   // Sync URL hash with multi-tab workspace on mount and browser Back/Forward
   useEffect(() => {
@@ -56,37 +72,15 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // 离开论文就退出沉浸，不管是点文库、按快捷键还是后退
   useEffect(() => {
-    const el = document.documentElement;
-    if (theme === 'system') el.removeAttribute('data-theme');
-    else el.setAttribute('data-theme', theme);
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const applyDerived = () => {
-      const dark = resolveIsDark(theme, !!mq?.matches);
-      // Dark mode automatically applies eye-comfort night paper to PDFs unless user overrides
-      const resolvedPdf = resolvePdfTheme(pdfTheme, dark);
-      el.setAttribute('data-pdf-theme', resolvedPdf);
-      // Keep iPadOS / iOS / Android status bar seamlessly matched to the app chrome color
-      const chromeColor = dark ? '#14161a' : '#eaedf2';
-      desktop()?.setChromeTheme?.(dark, chromeColor);
-      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
-        m.removeAttribute('media');
-        m.content = chromeColor;
-      });
-    };
-    applyDerived();
-    mq?.addEventListener?.('change', applyDerived);
-    return () => mq?.removeEventListener?.('change', applyDerived);
-  }, [theme, pdfTheme]);
-
-  useEffect(() => {
-    document.documentElement.style.setProperty('--reader-font', `${fontSize}px`);
-  }, [fontSize]);
+    if (active.kind !== 'doc') setImmersed(false);
+  }, [active.kind]);
 
   // Update browser/window title for Library & Notes tabs
   useEffect(() => {
-    if (active.kind === 'library') document.title = 'PaperBridge · 我的文库';
-    else if (active.kind === 'notes') document.title = 'PaperBridge · 全部笔记';
+    if (active.kind === 'library') document.title = '文库 · PaperBridge';
+    else if (active.kind === 'notes') document.title = '笔记 · PaperBridge';
   }, [active]);
 
   // Global Zotero-like tab shortcuts: Alt+1 (Library), Alt+2..9 (doc tabs), Alt+[/] (prev/next), Alt+W (close tab)
@@ -181,10 +175,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const open = (e: Event) => setSettingsOpen(((e as CustomEvent).detail as SettingsSection) ?? 'providers');
+    const open = (e: Event) => setSettings({ open: true, section: ((e as CustomEvent).detail as SettingsSection) ?? 'look' });
     window.addEventListener('open-settings', open);
     return () => window.removeEventListener('open-settings', open);
   }, []);
+
+  const ripples = useTheme((s) => s.style === 'material' && s.animated);
+  useEffect(() => (ripples ? startRipples() : undefined), [ripples]);
 
   // Tag Android APK shell so CSS can apply Android-specific polish safely
   useEffect(() => {
@@ -196,14 +193,6 @@ export default function App() {
   useEffect(() => {
     const w = window as unknown as { __pbAndroidBack?: () => boolean };
     w.__pbAndroidBack = () => {
-      if (exportDialogDocId) {
-        usePdfExport.getState().closeDialog();
-        return true;
-      }
-      if (settingsOpen) {
-        setSettingsOpen(null);
-        return true;
-      }
       if (dispatchAndroidBack()) {
         return true;
       }
@@ -226,13 +215,12 @@ export default function App() {
           r.setOutlineOpen(false);
           return true;
         }
-        if (r.inkTool !== 'none') {
-          r.setInkTool('none');
+        if (r.inkTool !== 'none' || r.toolsOpen) {
+          r.setToolsOpen(false);
           return true;
         }
         if (r.focusMode) {
-          r.setFocusMode(false);
-          if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+          setImmersed(false);
           return true;
         }
         if (r.sideOpen && window.innerWidth <= 900) {
@@ -249,45 +237,41 @@ export default function App() {
     return () => {
       delete w.__pbAndroidBack;
     };
-  }, [settingsOpen, exportDialogDocId]);
+  }, []);
 
   const mountedDocId = active.kind === 'doc' ? active.docId : lastDocId;
-  const hideTabBar = active.kind === 'doc' && focusMode;
 
   return (
-    <div className="app-shell">
-      {!hideTabBar && <TabBar />}
-      <div className="app-stage">
-        {/* Keep Library mounted so scroll position, search, and selection persist across tab switches */}
-        <div className="stage-pane" style={{ display: active.kind === 'library' ? 'flex' : 'none' }}>
+    <div className="app" data-view={active.kind} data-immersed={immersed || undefined}>
+      <Nav />
+      <main className="stage">
+        {/* 文库一直留着，切走再回来，滚动位置、搜索和选中的都还在 */}
+        <div className="view" hidden={active.kind !== 'library'}>
           <LibraryPage />
         </div>
         {active.kind === 'notes' && (
-          <div className="stage-pane">
-            <Suspense fallback={<div className="center-msg"><span className="spinner" /> 加载笔记…</div>}>
+          <div className="view">
+            <Suspense fallback={<Loading>正在打开笔记</Loading>}>
               <NotesOverview />
             </Suspense>
           </div>
         )}
-        {/* Keep active/recent Reader mounted while peeking at Library/Notes so translation keeps running */}
+        {/* 正在看的论文也留着，去文库看一眼时，全文翻译不会停 */}
         {mountedDocId && (
-          <div className="stage-pane" style={{ display: active.kind === 'doc' ? 'flex' : 'none' }}>
-            <Suspense fallback={<div className="center-msg"><span className="spinner" /> 加载阅读器…</div>}>
+          <div className="view" hidden={active.kind !== 'doc'}>
+            <Suspense fallback={<Loading>正在打开论文</Loading>}>
               <Reader key={mountedDocId} docId={mountedDocId} active={active.kind === 'doc'} />
             </Suspense>
           </div>
         )}
-      </div>
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsDialog initial={settingsOpen} onClose={() => setSettingsOpen(null)} />
-        </Suspense>
-      )}
-      {exportDialogDocId && (
-        <Suspense fallback={null}>
-          <PdfExportDialog docId={exportDialogDocId} onClose={() => usePdfExport.getState().closeDialog()} />
-        </Suspense>
-      )}
+      </main>
+      {statusBar && <StatusBar />}
+      <Suspense fallback={null}>
+        {settings && <SettingsDialog open={settings.open} section={settings.section} onClose={() => setSettings({ ...settings, open: false })} />}
+        {exportDoc && <PdfExportDialog key={exportDoc} open={!!exportDocId} docId={exportDoc} onClose={() => usePdfExport.getState().closeDialog()} />}
+      </Suspense>
+      <FeedbackHost />
+      <Tooltips />
     </div>
   );
 }

@@ -48,6 +48,12 @@ export type ParaStatus = 'pending' | 'running' | 'done' | 'error';
 /** How the reader shows the document: original only, original | translation, translation only. */
 export type ViewMode = 'original' | 'dual' | 'translated';
 
+/** Page zoom: follow the window up to a comfortable text size, always fill the width, or whatever the user set by hand. */
+export type FitMode = 'auto' | 'width' | 'off';
+
+/** Two pages side by side need the whole window below this width, so the panels step aside. */
+const DUAL_NEEDS = 1800;
+
 /** Layout-preserving translated rendering of one page. */
 export interface PageState {
   status: 'queued' | 'running' | 'done' | 'error' | 'skipped';
@@ -72,7 +78,7 @@ interface ReaderStore {
   title: string;
   pdf: PDFDocumentProxy | null;
   scale: number;
-  fitWidth: boolean;
+  fit: FitMode;
   sideResizing: boolean;
   currentPage: number;
   sideTab: SideTab;
@@ -119,6 +125,10 @@ interface ReaderStore {
   focusMode: boolean;
   /** Left PDF outline/bookmarks sidebar visibility. */
   outlineOpen: boolean;
+  /** Annotation tools (highlighter, pen, eraser, region crop) shown beside the page. */
+  toolsOpen: boolean;
+  /** Panels that were closed to make room for the dual view, reopened when leaving it. */
+  setAside: { side: boolean; outline: boolean } | null;
   /** In-PDF search bar & results state. */
   searchOpen: boolean;
   searchQuery: string;
@@ -140,6 +150,7 @@ interface ReaderStore {
   toggleFocusMode: () => void;
   setOutlineOpen: (b: boolean) => void;
   toggleOutline: () => void;
+  setToolsOpen: (b: boolean) => void;
   openSearch: () => void;
   closeSearch: () => void;
   setSearchQuery: (q: string) => void;
@@ -153,7 +164,7 @@ interface ReaderStore {
   open: (docId: string, title: string, pdf: PDFDocumentProxy, page: number, snapshot?: ReaderSnapshot, initialViewMode?: ViewMode) => void;
   close: () => void;
   setScale: (s: number) => void;
-  setFitWidth: (b: boolean) => void;
+  setFit: (fit: FitMode) => void;
   setSideResizing: (b: boolean) => void;
   applyFitScale: (s: number) => void;
   setCurrentPage: (p: number) => void;
@@ -177,12 +188,26 @@ interface ReaderStore {
 let jobSeq = 0;
 let scrollSeq = 0;
 
+type Panels = Pick<ReaderStore, 'sideOpen' | 'outlineOpen' | 'setAside'>;
+
+/** Entering the dual view folds the panels away on ordinary windows; leaving it brings back what was folded. */
+function panelsFor(next: ViewMode, prev: ViewMode, s: Panels): Partial<Panels> {
+  if (next === 'dual' && prev !== 'dual') {
+    if (typeof window === 'undefined' || window.innerWidth >= DUAL_NEEDS || (!s.sideOpen && !s.outlineOpen)) return {};
+    return { setAside: { side: s.sideOpen, outline: s.outlineOpen }, sideOpen: false, outlineOpen: false };
+  }
+  if (next !== 'dual' && prev === 'dual' && s.setAside) {
+    return { sideOpen: s.sideOpen || s.setAside.side, outlineOpen: s.outlineOpen || s.setAside.outline, setAside: null };
+  }
+  return {};
+}
+
 export const useReader = create<ReaderStore>()((set) => ({
   docId: null,
   title: '',
   pdf: null,
   scale: 1.3,
-  fitWidth: typeof window !== 'undefined' && window.innerWidth < 760,
+  fit: 'auto',
   sideResizing: false,
   currentPage: 0,
   sideTab: 'translate',
@@ -228,6 +253,8 @@ export const useReader = create<ReaderStore>()((set) => ({
     Math.min(window.screen?.width || window.innerWidth, window.screen?.height || window.innerHeight) >= 600,
   focusMode: false,
   outlineOpen: false,
+  toolsOpen: false,
+  setAside: null,
   searchOpen: false,
   searchQuery: '',
   searchCaseSensitive: false,
@@ -266,6 +293,7 @@ export const useReader = create<ReaderStore>()((set) => ({
   toggleFocusMode: () => set((s) => ({ focusMode: !s.focusMode })),
   setOutlineOpen: (outlineOpen) => set({ outlineOpen }),
   toggleOutline: () => set((s) => ({ outlineOpen: !s.outlineOpen })),
+  setToolsOpen: (toolsOpen) => set(toolsOpen ? { toolsOpen } : { toolsOpen, inkTool: 'none', cropMode: false, cropDraft: null }),
   openSearch: () => set((s) => ({ searchOpen: true, searchFocusNonce: s.searchFocusNonce + 1 })),
   closeSearch: () =>
     set({
@@ -309,16 +337,17 @@ export const useReader = create<ReaderStore>()((set) => ({
   open: (docId, title, pdf, page, snapshot, initialViewMode) =>
     set((s) => {
       const keepTrans = snapshot && snapshot.transVersion === s.transVersion;
+      const viewMode = snapshot?.viewMode ?? initialViewMode ?? 'original';
+      const panels = { sideOpen: snapshot?.sideOpen ?? s.setAside?.side ?? s.sideOpen, outlineOpen: false, setAside: snapshot?.setAside ?? null };
       return {
         docId,
         title,
         pdf,
         currentPage: page,
         scale: snapshot?.scale ?? s.scale,
-        fitWidth: snapshot?.fitWidth ?? s.fitWidth,
-        viewMode: snapshot?.viewMode ?? initialViewMode ?? 'original',
+        fit: snapshot?.fit ?? s.fit,
+        viewMode,
         sideTab: snapshot?.sideTab ?? s.sideTab,
-        sideOpen: snapshot?.sideOpen ?? s.sideOpen,
         selection: null,
         pinnedSelection: null,
         cropMode: false,
@@ -331,7 +360,8 @@ export const useReader = create<ReaderStore>()((set) => ({
         fullTextRunning: !!s.fullTextJobs[docId],
         fullTextPaused: s.fullTextJobs[docId] === 'paused',
         fullTextError: '',
-        outlineOpen: false,
+        ...panels,
+        ...(snapshot ? {} : panelsFor(viewMode, 'original', panels)),
         searchOpen: false,
         searchQuery: '',
         searchMatches: [],
@@ -364,8 +394,8 @@ export const useReader = create<ReaderStore>()((set) => ({
       searchActiveIndex: -1,
       searchIndexing: false,
     }),
-  setScale: (scale) => set({ scale: clampReaderScale(scale), fitWidth: false }),
-  setFitWidth: (fitWidth) => set({ fitWidth }),
+  setScale: (scale) => set({ scale: clampReaderScale(scale), fit: 'off' }),
+  setFit: (fit) => set({ fit }),
   setSideResizing: (sideResizing) => set({ sideResizing }),
   applyFitScale: (scale) => set({ scale: clampReaderScale(scale) }),
   setCurrentPage: (currentPage) => set({ currentPage }),
@@ -423,7 +453,7 @@ export const useReader = create<ReaderStore>()((set) => ({
       if (s.docId && s.viewMode !== viewMode) {
         void db.docs.update(s.docId, { lastViewMode: viewMode, updatedAt: Date.now() }).catch(() => {});
       }
-      return { viewMode };
+      return { viewMode, ...panelsFor(viewMode, s.viewMode, s) };
     }),
 }));
 

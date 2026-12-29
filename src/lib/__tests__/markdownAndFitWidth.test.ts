@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeFitPreviewTransform, computeFitWidthScale } from '../fitWidth';
-import { normaliseMath } from '../markdownPlugins';
+import { normaliseMath, remarkKeepPunctuation } from '../markdownPlugins';
 import { useReader } from '../../store/reader';
 
 describe('normaliseMath', () => {
@@ -50,34 +50,49 @@ describe('normaliseMath', () => {
   });
 });
 
-describe('computeFitWidthScale & useReader fitWidth mode', () => {
+describe('remarkKeepPunctuation', () => {
+  const run = (after: string) => {
+    const math = { type: 'inlineMath', value: 'q', data: { hName: 'code', hChildren: [{ type: 'text', value: 'q' }] } };
+    const text = { type: 'text', value: after };
+    remarkKeepPunctuation()({ type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', value: '得到 ' }, math, text] }] });
+    expect(math.data.hChildren[0].value).toBe(math.value);
+    return [math.value, text.value];
+  };
+
+  it('typesets closing punctuation together with the formula before it, and leaves other text alone', () => {
+    expect(run('。接着')).toEqual(['q\\text{。}', '接着']);
+    expect(run('），然后')).toEqual(['q\\text{），}', '然后']);
+    expect(run(' 是')).toEqual(['q', ' 是']);
+    expect(run('（见')).toEqual(['q', '（见']);
+  });
+});
+
+describe('computeFitWidthScale & useReader fit mode', () => {
   afterEach(() => {
-    useReader.setState({ scale: 1.3, fitWidth: false, sideResizing: false });
+    useReader.setState({ scale: 1.3, fit: 'auto', sideResizing: false });
   });
 
   it('computes single and dual column scales with clamping and hidden-tab guard', () => {
-    expect(computeFitWidthScale({ viewerWidth: 0, pageWidth: 600, cols: 1 })).toBeNull();
-    expect(computeFitWidthScale({ viewerWidth: 100, pageWidth: 600, cols: 1 })).toBeNull();
-    expect(computeFitWidthScale({ viewerWidth: 936, pageWidth: 600, cols: 1 })).toBe(1.5);
-    expect(computeFitWidthScale({ viewerWidth: 936, pageWidth: 600, cols: 1, maxScale: 1.3 })).toBe(1.3);
-    // dual: (1250 - 36 - 14) / (2 * 600) = 1200 / 1200 = 1
-    expect(computeFitWidthScale({ viewerWidth: 1250, pageWidth: 600, cols: 2 })).toBe(1);
-    expect(computeFitWidthScale({ viewerWidth: 5000, pageWidth: 400, cols: 1 })).toBe(4);
-    expect(computeFitWidthScale({ viewerWidth: 300, pageWidth: 1200, cols: 1 })).toBe(0.5);
+    expect(computeFitWidthScale({ width: 0, pageWidth: 600, cols: 1 })).toBeNull();
+    expect(computeFitWidthScale({ width: 100, pageWidth: 600, cols: 1 })).toBeNull();
+    expect(computeFitWidthScale({ width: 900, pageWidth: 600, cols: 1 })).toBe(1.5);
+    expect(computeFitWidthScale({ width: 900, pageWidth: 600, cols: 1, maxScale: 1.3 })).toBe(1.3);
+    // dual: (1214 - 14) / (2 * 600) = 1
+    expect(computeFitWidthScale({ width: 1214, pageWidth: 600, cols: 2 })).toBe(1);
+    expect(computeFitWidthScale({ width: 5000, pageWidth: 400, cols: 1 })).toBe(4);
+    expect(computeFitWidthScale({ width: 300, pageWidth: 1200, cols: 1 })).toBe(0.5);
   });
 
-  it('keeps fitWidth sticky on applyFitScale and clears it on manual setScale', () => {
+  it('keeps the fit mode on applyFitScale and leaves it on manual setScale', () => {
     const st = useReader.getState();
-    st.setFitWidth(true);
-    expect(useReader.getState().fitWidth).toBe(true);
-
+    st.setFit('width');
     st.applyFitScale(1.424);
     expect(useReader.getState().scale).toBe(1.42);
-    expect(useReader.getState().fitWidth).toBe(true);
+    expect(useReader.getState().fit).toBe('width');
 
     st.setScale(1.6);
     expect(useReader.getState().scale).toBe(1.6);
-    expect(useReader.getState().fitWidth).toBe(false);
+    expect(useReader.getState().fit).toBe('off');
   });
 
   it('computes centered GPU preview transforms for expanding and shrinking viewer widths', () => {

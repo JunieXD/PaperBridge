@@ -1,0 +1,1060 @@
+/* 零件。这里不写具体的颜色、圆角和字号，只用变量；换风格就是换变量。 */
+@layer kit {
+  .i {
+    width: var(--icon);
+    height: var(--icon);
+    flex: none;
+    overflow: visible;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: var(--icon-w);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .i-fill {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  .i-sm {
+    width: calc(var(--icon) - 3px);
+    height: calc(var(--icon) - 3px);
+  }
+
+  .i-lg {
+    width: calc(var(--icon) + 10px);
+    height: calc(var(--icon) + 10px);
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dim {
+    color: var(--ink-2);
+  }
+
+  .small {
+    font-size: var(--fs-1);
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .clip {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+  }
+
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .line.wrap {
+    flex-wrap: wrap;
+  }
+
+  /* 几个单选或者勾选排成一行，彼此拉开，看得出哪个圈配哪几个字 */
+  .line.wrap:has(> .check) {
+    gap: 8px 20px;
+  }
+
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .hint {
+    font-size: var(--fs-1);
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+
+  .hr {
+    height: 1px;
+    margin: 6px 10px;
+    background-color: var(--rule-2);
+  }
+
+  .vr {
+    width: 1px;
+    height: 18px;
+    margin: 0 6px;
+    flex: none;
+    background-color: var(--rule-2);
+  }
+
+  /* 按下的水波要以它们为界，见 ui/ripple.ts */
+  :is(.btn, .tool, .chip, .row) {
+    position: relative;
+  }
+
+  /* 按钮 */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: var(--h);
+    padding: 0 var(--pad-btn);
+    flex: none;
+    border-radius: var(--r-btn);
+    background-color: var(--second);
+    color: var(--second-ink);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--edge);
+    font-weight: var(--w-2);
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      background-color var(--t-1) var(--ease),
+      color var(--t-1) var(--ease),
+      opacity var(--t-1) var(--ease),
+      scale var(--t-1) var(--ease);
+  }
+
+  .btn:not(:disabled):hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
+  }
+
+  .btn.primary {
+    background-color: var(--primary);
+    color: var(--primary-ink);
+    box-shadow: none;
+  }
+
+  .btn.primary:not(:disabled):hover {
+    background-image: linear-gradient(var(--hover-on), var(--hover-on));
+  }
+
+  .btn.quiet {
+    padding-inline: calc(var(--pad-btn) * 0.7);
+    background-color: transparent;
+    color: var(--accent);
+    box-shadow: none;
+  }
+
+  .btn.danger {
+    color: var(--err);
+  }
+
+  .btn.primary.danger {
+    background-color: var(--err);
+    color: var(--err-bg);
+  }
+
+  .btn.sm {
+    height: calc(var(--h) - 4px);
+    padding-inline: calc(var(--pad-btn) * 0.75);
+    font-size: var(--fs-1);
+  }
+
+  :is(.btn, .tool, .chip, .row, .seg > button):disabled {
+    opacity: 0.42;
+  }
+
+  :is(.btn, .tool):not(:disabled):active {
+    scale: 0.97;
+  }
+
+  .tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: var(--h);
+    height: var(--h);
+    padding: 0 var(--pad-tool);
+    flex: none;
+    border-radius: var(--r-ctl);
+    color: var(--ink-2);
+    white-space: nowrap;
+    transition:
+      background-color var(--t-1) var(--ease),
+      color var(--t-1) var(--ease),
+      scale var(--t-1) var(--ease);
+  }
+
+  .tool:not(:disabled):hover {
+    background-color: var(--hover);
+    color: var(--ink);
+  }
+
+  .tool:is([aria-pressed='true'], [aria-expanded='true']) {
+    background-color: var(--select);
+    color: var(--select-ink);
+  }
+
+  .tool.sm {
+    min-width: calc(var(--h) - 4px);
+    height: calc(var(--h) - 4px);
+    padding: 0;
+  }
+
+  /* 有图标也有字的工具按钮：风格决定显示哪一个。没有图标的字、和没有字的图标不受影响。 */
+  .tool > .i + .t {
+    display: none;
+  }
+
+  [data-labels='text'] .tool.dual > .i {
+    display: none;
+  }
+
+  [data-labels='text'] .tool.dual > .t {
+    display: inline;
+  }
+
+  .link {
+    color: var(--accent);
+    text-decoration: none;
+    text-underline-offset: 3px;
+  }
+
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  .link:disabled {
+    color: var(--ink-3);
+    text-decoration: none;
+  }
+
+  /* 分段切换和标签页：选中的底色是一块会滑动的东西 */
+  .seg {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    gap: var(--seg-gap);
+    padding: var(--seg-pad);
+    border-radius: calc(var(--r-ctl) + var(--seg-pad));
+    background-color: var(--seg-bg);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--seg-line);
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  .seg::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: var(--seg-pad);
+    bottom: var(--seg-pad);
+    left: 0;
+    width: var(--gw, 0);
+    translate: var(--gx, 0);
+    border-radius: var(--r-seg);
+    background-color: var(--seg-on);
+    box-shadow: var(--seg-shadow);
+  }
+
+  .seg[data-ready]::before {
+    transition:
+      translate var(--t-2) var(--ease-out),
+      width var(--t-2) var(--ease-out);
+  }
+
+  .seg > button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: calc(var(--h) - 2 * var(--seg-pad));
+    height: calc(var(--h) - 2 * var(--seg-pad));
+    padding: 0 var(--seg-x);
+    border-radius: var(--r-seg);
+    color: var(--ink-2);
+    font-weight: var(--w-2);
+    white-space: nowrap;
+    transition: color var(--t-1) var(--ease);
+  }
+
+  .seg > button:hover {
+    color: var(--ink);
+  }
+
+  .seg > button[aria-pressed='true'] {
+    color: var(--seg-ink);
+  }
+
+  .seg small {
+    font-size: 0.86em;
+    font-weight: var(--w);
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+
+  .tabs {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tabs::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: calc(var(--gw, 22px) - 22px);
+    height: var(--tab-line);
+    translate: calc(var(--gx, 0px) + 11px);
+    background-color: var(--accent);
+  }
+
+  .tabs[data-ready]::after {
+    transition:
+      translate var(--t-2) var(--ease-out),
+      width var(--t-2) var(--ease-out);
+  }
+
+  .tabs > button {
+    height: var(--h);
+    padding: 0 11px;
+    flex: none;
+    border-radius: var(--r-ctl);
+    color: var(--ink-2);
+    font-weight: var(--w-2);
+    white-space: nowrap;
+    transition: color var(--t-1) var(--ease);
+  }
+
+  .tabs > button:hover {
+    color: var(--ink);
+  }
+
+  .tabs > button[aria-selected='true'] {
+    color: var(--tab-ink);
+  }
+
+  /* 行：目录、分类、菜单都用它 */
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: var(--h-row);
+    padding: 0 10px;
+    border-radius: var(--r-row);
+    text-align: left;
+    transition: background-color var(--t-1) var(--ease);
+  }
+
+  .row > .i {
+    color: var(--ink-2);
+  }
+
+  .row-t {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .row > small {
+    flex: none;
+    font-size: var(--fs-1);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+  }
+
+  .row:where(:not(:disabled)):hover {
+    background-color: var(--hover);
+  }
+
+  .row:is([aria-current='true'], [aria-pressed='true'], [aria-selected='true']) {
+    background-color: var(--select);
+    color: var(--select-ink);
+    font-weight: var(--w-2);
+  }
+
+  .row:is([aria-current='true'], [aria-pressed='true'], [aria-selected='true']) > :is(small, .i) {
+    color: inherit;
+  }
+
+  .row.danger,
+  .row.danger > .i {
+    color: var(--err);
+  }
+
+  /* 输入 */
+  :is(.input, .select, .textarea) {
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    border-radius: var(--r-field);
+    background-color: var(--field);
+    box-shadow: var(--sh-field);
+    color: var(--ink);
+    outline: none;
+    transition: box-shadow var(--t-1) var(--ease);
+  }
+
+  .input,
+  .select {
+    height: calc(var(--h) + 2px);
+    padding: 0 12px;
+  }
+
+  .select {
+    padding-right: 30px;
+    appearance: none;
+    /* 两条斜线拼成一个向下的箭头，颜色跟着字走 */
+    background-image: linear-gradient(45deg, transparent calc(50% - 0.8px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)), linear-gradient(-45deg, transparent calc(50% - 0.8px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px));
+    background-position:
+      right 16px center,
+      right 11.8px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+
+  .textarea {
+    display: block;
+    min-height: calc(var(--h) * 1.6);
+    padding: 8px 12px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+
+  :is(.input, .select, .textarea):focus {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  :is(.input, .select, .textarea):disabled {
+    opacity: 0.55;
+  }
+
+  :is(.input, .select).sm {
+    height: calc(var(--h) - 2px);
+    padding-left: 9px;
+    font-size: var(--fs-1);
+  }
+
+  .select.auto {
+    width: auto;
+  }
+
+  @supports (appearance: base-select) {
+    .select,
+    .select::picker(select) {
+      appearance: base-select;
+    }
+
+    .select {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .select::picker-icon {
+      display: none;
+    }
+
+    .select::picker(select) {
+      margin-top: 4px;
+      padding: 6px;
+      border: 0;
+      border-radius: var(--r-card);
+      background-color: var(--pop);
+      box-shadow: var(--sh-pop);
+      color: var(--ink);
+    }
+
+    .select option {
+      display: flex;
+      align-items: center;
+      min-height: var(--h-row);
+      padding: 0 12px;
+      border-radius: max(calc(var(--r-card) - 6px), 2px);
+      font-weight: var(--w);
+    }
+
+    .select option:is(:hover, :focus-visible) {
+      background-color: var(--hover);
+      outline: none;
+    }
+
+    .select option:checked {
+      background-color: var(--select);
+      color: var(--select-ink);
+    }
+
+    .select option::checkmark {
+      display: none;
+    }
+
+    .select optgroup {
+      padding: 6px 0 0;
+      color: var(--ink-2);
+      font-weight: var(--w);
+    }
+
+    .select optgroup option {
+      color: var(--ink);
+    }
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .field > :is(span, label):first-child {
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: calc(var(--h) + 4px);
+    padding: 0 6px 0 12px;
+    min-width: 0;
+    border-radius: var(--r-field);
+    background-color: var(--field);
+    box-shadow: var(--sh-field);
+    color: var(--ink-2);
+    transition: box-shadow var(--t-1) var(--ease);
+  }
+
+  .search:focus-within {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .search > input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    outline: none;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    appearance: none;
+  }
+
+  .search > input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .search .tool {
+    min-width: calc(var(--h) - 6px);
+    height: calc(var(--h) - 6px);
+    padding: 0 6px;
+  }
+
+  .composer {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 8px 8px 14px;
+    border-radius: var(--r-box);
+    background-color: var(--field);
+    box-shadow: var(--sh-box);
+    transition: box-shadow var(--t-1) var(--ease);
+  }
+
+  .composer:focus-within {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .composer > textarea {
+    min-height: 46px;
+    max-height: 40vh;
+    padding: 0;
+    border: 0;
+    background: none;
+    outline: none;
+    resize: none;
+    line-height: 1.6;
+    color: var(--ink);
+    field-sizing: content;
+  }
+
+  .composer > div {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .send {
+    display: grid;
+    place-items: center;
+    width: var(--h);
+    height: var(--h);
+    flex: none;
+    border-radius: var(--r-btn);
+    background-color: var(--primary);
+    color: var(--primary-ink);
+    transition: opacity var(--t-1) var(--ease);
+  }
+
+  .send:not(:disabled):hover {
+    background-image: linear-gradient(var(--hover-on), var(--hover-on));
+  }
+
+  .send:disabled {
+    background-color: var(--fill-2);
+    color: var(--ink-2);
+  }
+
+  .check {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 2px 9px;
+    cursor: pointer;
+  }
+
+  .check > .hint {
+    grid-column: 2;
+  }
+
+  .check.switch > .hint {
+    margin-top: 1px;
+  }
+
+  :is(.check, .row) input:is([type='checkbox'], [type='radio']),
+  .tick {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    flex: none;
+    appearance: none;
+    border-radius: var(--r-check);
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color var(--t-1) var(--ease),
+      box-shadow var(--t-1) var(--ease);
+  }
+
+  .check input[type='radio'] {
+    border-radius: 50%;
+  }
+
+  :is(.check, .row) input:checked,
+  .tick:checked {
+    background-color: var(--primary);
+    box-shadow: none;
+  }
+
+  :is(.check, .row) input[type='checkbox']::after,
+  .tick::after {
+    content: '';
+    width: 10px;
+    height: 6px;
+    margin-top: -3px;
+    border: solid var(--primary-ink);
+    border-width: 0 0 2px 2px;
+    rotate: -45deg;
+    scale: 0;
+    transition: scale var(--t-1) var(--ease-out);
+  }
+
+  :is(.check, .row) input[type='checkbox']:checked::after,
+  .tick:checked::after {
+    scale: 1;
+  }
+
+  .check input[type='radio']::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--primary-ink);
+    scale: 0;
+    transition: scale var(--t-1) var(--ease-out);
+  }
+
+  .check input[type='radio']:checked::after {
+    scale: 1;
+  }
+
+  .check.switch input[type='checkbox'] {
+    width: var(--sw-w);
+    height: var(--sw-h);
+    border-radius: 99px;
+    background-color: var(--sw-off);
+    box-shadow: inset 0 0 0 var(--sw-edge) var(--ink-3);
+  }
+
+  .check.switch input[type='checkbox']:checked {
+    background-color: var(--primary);
+    box-shadow: none;
+  }
+
+  .check.switch input[type='checkbox']::after {
+    position: absolute;
+    top: 50%;
+    left: calc((var(--sw-h) - var(--sw-dot-off)) / 2);
+    width: var(--sw-dot-off);
+    height: var(--sw-dot-off);
+    margin: 0;
+    border: 0;
+    border-radius: 50%;
+    background-color: var(--sw-dot);
+    rotate: none;
+    scale: 1;
+    translate: 0 -50%;
+    transition:
+      left var(--t-2) var(--ease-out),
+      width var(--t-1) var(--ease),
+      height var(--t-1) var(--ease),
+      background-color var(--t-1) var(--ease);
+  }
+
+  .check.switch input[type='checkbox']:checked::after {
+    left: calc(var(--sw-w) - var(--sw-dot-on) - (var(--sw-h) - var(--sw-dot-on)) / 2);
+    width: var(--sw-dot-on);
+    height: var(--sw-dot-on);
+    background-color: var(--primary-ink);
+  }
+
+  input[type='range'] {
+    width: 100%;
+    height: 22px;
+    margin: 0;
+    appearance: none;
+    background: none;
+    cursor: pointer;
+  }
+
+  input[type='range']::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--track, var(--fill-2));
+  }
+
+  input[type='range']::-moz-range-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--track, var(--fill-2));
+  }
+
+  input[type='range']::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    margin-top: -6px;
+    appearance: none;
+    border-radius: 50%;
+    background-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--pop);
+  }
+
+  input[type='range']::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 50%;
+    background-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--pop);
+  }
+
+  /* 小件 */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: calc(var(--h) - 4px);
+    padding: 0 11px;
+    flex: none;
+    border-radius: var(--r-chip);
+    background-color: var(--chip);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--chip-line);
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    white-space: nowrap;
+    transition:
+      background-color var(--t-1) var(--ease),
+      color var(--t-1) var(--ease);
+  }
+
+  button.chip:where(:not(:disabled)):hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
+  }
+
+  button.chip:where(:not(:disabled, [aria-pressed='true'], .on)):hover {
+    color: var(--ink);
+  }
+
+  .chip:is([aria-pressed='true'], .on) {
+    background-color: var(--select);
+    color: var(--select-ink);
+    box-shadow: none;
+  }
+
+  .chip small {
+    font-size: inherit;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    flex: none;
+    border-radius: var(--r-check);
+    background-color: var(--fill);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--chip-line);
+    font-size: var(--fs-1);
+    line-height: 1.6;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+
+  .badge.ok {
+    background-color: var(--ok-bg);
+    color: var(--ok);
+  }
+
+  .badge.warn {
+    background-color: var(--warn-bg);
+    color: var(--warn);
+  }
+
+  .badge.err {
+    background-color: var(--err-bg);
+    color: var(--err);
+  }
+
+  .badge.on {
+    background-color: var(--select);
+    color: var(--select-ink);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background-color: var(--c, var(--accent));
+  }
+
+  [data-c='red'] { --c: var(--dot-red); }
+  [data-c='orange'] { --c: var(--dot-orange); }
+  [data-c='yellow'] { --c: var(--dot-yellow); --mark: var(--mark-yellow); }
+  [data-c='green'] { --c: var(--dot-green); --mark: var(--mark-green); }
+  [data-c='blue'] { --c: var(--dot-blue); --mark: var(--mark-blue); }
+  [data-c='pink'] { --c: var(--dot-pink); --mark: var(--mark-pink); }
+  [data-c='purple'] { --c: var(--dot-purple); --mark: var(--mark-purple); }
+
+  .swatch {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 50%;
+  }
+
+  .swatch::before {
+    content: '';
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background-color: var(--c);
+    transition:
+      box-shadow var(--t-1) var(--ease),
+      scale var(--t-1) var(--ease);
+  }
+
+  .swatch:hover::before {
+    scale: 1.12;
+  }
+
+  .swatch[aria-pressed='true']::before {
+    box-shadow:
+      0 0 0 2px var(--pop),
+      0 0 0 4px var(--ink);
+  }
+
+  .spin {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    border: 2px solid var(--fill-2);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      rotate: 360deg;
+    }
+  }
+
+  .bar-line {
+    display: block;
+    height: 3px;
+    border-radius: 2px;
+    background-color: var(--fill-2);
+    overflow: hidden;
+  }
+
+  .bar-line > i {
+    display: block;
+    height: 100%;
+    background-color: var(--progress);
+    transition: width var(--t-3) var(--ease);
+  }
+
+  .note-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--r-field);
+    background-color: var(--fill);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--chip-line);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
+  .note-box > .i {
+    margin-top: 0.15em;
+    color: var(--mc, var(--ink-2));
+  }
+
+  .note-box > div {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .note-box .btn {
+    margin-top: 8px;
+  }
+
+  .note-box.ok {
+    --mc: var(--ok);
+    background-color: var(--ok-bg);
+  }
+
+  .note-box.warn {
+    --mc: var(--warn);
+    background-color: var(--warn-bg);
+  }
+
+  .note-box.err {
+    --mc: var(--err);
+    background-color: var(--err-bg);
+  }
+
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 48px 20px;
+    color: var(--ink-2);
+    text-align: center;
+    text-wrap: balance;
+    line-height: 1.7;
+  }
+
+  .empty > .i {
+    color: var(--ink-3);
+  }
+
+  kbd {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background-color: var(--fill);
+    font: inherit;
+    font-size: var(--fs-1);
+  }
+
+  .scroll {
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* 拖宽窄的把手 */
+  .grip {
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    bottom: 0;
+    width: 9px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .grip-left {
+    left: -4px;
+  }
+
+  .grip-right {
+    right: -4px;
+  }
+
+  .grip::after {
+    content: '';
+    position: absolute;
+    inset: 0 3px;
+    border-radius: 2px;
+    background-color: var(--accent);
+    opacity: 0;
+    transition: opacity var(--t-1) var(--ease);
+  }
+
+  .grip:hover::after {
+    opacity: 0.35;
+  }
+
+  .grip.on::after {
+    opacity: 0.8;
+  }
+
+  @media (pointer: coarse) {
+    .swatch {
+      width: 36px;
+      height: 36px;
+    }
+
+    .swatch::before {
+      width: 22px;
+      height: 22px;
+    }
+
+    :is(.check, .row) input:is([type='checkbox'], [type='radio']):not(.switch input),
+    .tick {
+      width: 22px;
+      height: 22px;
+    }
+  }
+
+  @media (pointer: coarse) and (max-width: 640px) {
+    /* 字小于 16px 时，手机点输入框会自动放大页面 */
+    :is(.input, .select, .textarea, .search > input, .composer > textarea) {
+      font-size: 16px;
+    }
+  }
+}

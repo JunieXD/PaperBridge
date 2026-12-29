@@ -38,8 +38,20 @@ export interface DesktopBridge {
   };
   /** Native file save to Downloads (used by Android APK where blob: <a download> is unsupported) */
   saveFile?: (filename: string, data: Uint8Array, mimeType: string) => boolean;
-  /** Sync native Android status/navigation bar color & icon polarity with light/dark theme */
-  setChromeTheme?: (dark: boolean, chromeHex: string) => void;
+  /** 外壳跟着主题换色 */
+  setShellColors?: (now: ShellColors) => void;
+  /** 记下系统在浅色、深色时各用什么颜色，下次启动、网页还没出来之前先用它 */
+  rememberShellColors?: (both: { light: ShellColors; dark: ShellColors }) => void;
+}
+
+/** 颜色都是 #rrggbb */
+export interface ShellColors {
+  /** chrome 是不是深色，决定安卓状态栏上的图标用浅的还是深的 */
+  dark: boolean;
+  /** 顶栏，安卓的状态栏和导航栏用它 */
+  chrome: string;
+  /** 页面底色 */
+  surface: string;
 }
 
 interface AndroidNativeInterface {
@@ -48,7 +60,8 @@ interface AndroidNativeInterface {
   getVersion: () => string;
   markReady: () => void;
   saveFile: (filename: string, base64Data: string, mimeType: string) => boolean;
-  setChromeTheme?: (dark: boolean, chromeHex: string) => void;
+  setShellColors: (json: string) => void;
+  rememberShellColors: (json: string) => void;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -98,8 +111,11 @@ export function desktop(): DesktopBridge | undefined {
         saveFile(filename, data, mimeType) {
           return native.saveFile(filename, bytesToBase64(data), mimeType);
         },
-        setChromeTheme(dark, chromeHex) {
-          native.setChromeTheme?.(dark, chromeHex);
+        setShellColors(now) {
+          native.setShellColors(JSON.stringify(now));
+        },
+        rememberShellColors(both) {
+          native.rememberShellColors(JSON.stringify(both));
         },
       };
     }

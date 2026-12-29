@@ -1,0 +1,161 @@
+/* 译文、解释、回答：成段的文字 */
+@layer app {
+  .prose {
+    min-width: 0;
+    font: var(--w) var(--fs-read) / var(--lead) var(--font-read);
+    overflow-wrap: anywhere;
+  }
+
+  .prose.keep {
+    white-space: pre-wrap;
+  }
+
+  .prose > * {
+    margin: 0;
+  }
+
+  .prose > * + *,
+  .prose + .prose {
+    margin-top: 0.65em;
+  }
+
+  .prose :is(h1, h2, h3, h4) {
+    margin-top: 1.1em;
+    font-family: var(--font-head);
+    font-weight: var(--w-3);
+    line-height: 1.5;
+  }
+
+  .prose h1 { font-size: 1.16em; }
+  .prose h2 { font-size: 1.1em; }
+  .prose h3 { font-size: 1.04em; }
+
+  .prose > :first-child {
+    margin-top: 0;
+  }
+
+  /* 正在输出的回答一段一个 .prose，标题前的空要和写完以后一样 */
+  .prose + .prose > :is(h1, h2, h3, h4):first-child {
+    margin-top: 1.1em;
+  }
+
+  .prose :is(strong, b) {
+    font-weight: var(--w-3);
+  }
+
+  .prose del {
+    color: var(--ink-2);
+  }
+
+  .prose :is(ul, ol) {
+    padding-left: 1.5em;
+  }
+
+  .prose li + li,
+  .prose li > :is(ul, ol, p + p) {
+    margin-top: 0.3em;
+  }
+
+  .prose li::marker {
+    color: var(--ink-2);
+  }
+
+  .prose blockquote {
+    padding-left: 14px;
+    box-shadow: inset 2px 0 0 var(--fill-2);
+    color: var(--ink-2);
+  }
+
+  .prose hr {
+    height: 1px;
+    border: 0;
+    background-color: var(--rule-2);
+  }
+
+  .prose code {
+    padding: 0.1em 0.35em;
+    border-radius: min(var(--r-check), 5px);
+    background-color: var(--fill);
+    font: 0.88em / 1.5 var(--font-mono);
+    word-break: break-word;
+  }
+
+  .prose pre {
+    max-width: 100%;
+    padding: 10px 13px;
+    border-radius: var(--r-field);
+    background-color: var(--fill);
+    overflow-x: auto;
+  }
+
+  .prose pre code {
+    padding: 0;
+    background: none;
+    word-break: normal;
+  }
+
+  .prose :is(sub, sup) {
+    font-size: 0.74em;
+    line-height: 0;
+  }
+
+  .md-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .prose table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    font-size: 0.93em;
+    line-height: 1.6;
+  }
+
+  .prose :is(td, th) {
+    max-width: 280px;
+    padding: 6px 12px 6px 0;
+    border-bottom: 1px solid var(--rule-2);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: break-word;
+  }
+
+  .prose th {
+    color: var(--ink-2);
+    font-weight: var(--w-2);
+  }
+
+  .prose .katex {
+    font-size: 1.06em;
+    line-height: 1.3;
+    overflow-wrap: normal;
+  }
+
+  /* 公式里的中文和并进来的标点，用正文的字体 */
+  .prose .cjk_fallback {
+    font-family: var(--font-read);
+  }
+
+  .prose .katex-display {
+    max-width: 100%;
+    margin: 0.6em 0;
+    padding: 6px 2px;
+    overflow: auto hidden;
+  }
+
+  .quote {
+    display: block;
+    font: 400 var(--fs-3) / 1.6 var(--font-quote);
+    overflow-wrap: anywhere;
+  }
+
+  .code {
+    padding: 9px 12px;
+    border-radius: var(--r-field);
+    background-color: var(--fill);
+    font: var(--fs-1) / 1.6 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

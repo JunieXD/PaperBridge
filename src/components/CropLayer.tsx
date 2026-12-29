@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { InkTarget, NRect } from '../db/db';
 import {
   CROP_BOX_COLORS,
@@ -12,7 +12,7 @@ import {
 } from '../lib/chatImage';
 import type { PDFDocumentProxy } from '../pdf/loader';
 import { useReader } from '../store/reader';
-import { Icon } from './Icon';
+import { Icon } from '../ui/Icon';
 
 interface CropLayerProps {
   pdf?: PDFDocumentProxy;
@@ -92,7 +92,6 @@ export const CropLayer = memo(function CropLayer({ pdf, pageIndex, layer, disabl
     const el = layerRef.current;
     if (!el || !active) return;
     const onTouch = (e: TouchEvent) => {
-      if ((e.target as HTMLElement | null)?.closest('.crop-actions')) return;
       if (e.touches.length === 1) e.preventDefault();
     };
     el.addEventListener('touchstart', onTouch, { passive: false });
@@ -158,212 +157,107 @@ export const CropLayer = memo(function CropLayer({ pdf, pageIndex, layer, disabl
   };
 
   const isAnnotating = Boolean(annotateMode && committedRect);
+
+  const pointIn = (e: React.PointerEvent) => {
+    const r = layerRef.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+  };
+
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    setError('');
+    const at = pointIn(e);
+    activePointerRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+    if (annotateMode && committedRect) {
+      dragStartRef.current = { mode: 'annotate', ...at, cropRect: committedRect };
+      setDragBox({ ...normalizeSubRectInCrop(at.x, at.y, at.x, at.y, at.w, at.h, committedRect).rect, color: boxColor });
+      return;
+    }
+    setCropDraft(null);
+    setBoxes([]);
+    setDragBox(null);
+    dragStartRef.current = { mode: 'crop', ...at };
+    setDragRect({ x: at.x / Math.max(1, at.w), y: at.y / Math.max(1, at.h), w: 0, h: 0 });
+  };
+
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (activePointerRef.current !== e.pointerId || !start) return;
+    const at = pointIn(e);
+    if (start.mode === 'annotate' && start.cropRect) {
+      setDragBox({ ...normalizeSubRectInCrop(start.x, start.y, at.x, at.y, at.w, at.h, start.cropRect).rect, color: boxColor });
+      return;
+    }
+    setDragRect(normalizeCropRect(start.x, start.y, at.x, at.y, at.w, at.h).rect);
+  };
+
   // Position the action bar right below the selection unless it would fall near the bottom edge.
   const showAbove = committedRect ? committedRect.y + committedRect.h > 0.78 && committedRect.y > 0.16 : false;
   const centerX = committedRect ? committedRect.x + committedRect.w / 2 : 0.5;
-  const alignClass = centerX < 0.28 ? ' align-left' : centerX > 0.72 ? ' align-right' : '';
-  const actionStyle: React.CSSProperties | undefined = committedRect
-    ? alignClass === ' align-left'
-      ? { left: '8px', top: showAbove ? `${committedRect.y * 100}%` : `${(committedRect.y + committedRect.h) * 100}%` }
-      : alignClass === ' align-right'
-        ? { right: '8px', top: showAbove ? `${committedRect.y * 100}%` : `${(committedRect.y + committedRect.h) * 100}%` }
-        : {
-            left: `${centerX * 100}%`,
-            top: showAbove ? `${committedRect.y * 100}%` : `${(committedRect.y + committedRect.h) * 100}%`,
-          }
+  const align = centerX < 0.28 ? ' align-left' : centerX > 0.72 ? ' align-right' : '';
+  const actionStyle: CSSProperties | undefined = committedRect
+    ? {
+        top: `${(showAbove ? committedRect.y : committedRect.y + committedRect.h) * 100}%`,
+        ...(align === ' align-left' ? { left: 'calc(var(--cut-l) + 8px)' } : align ? { right: 'calc(var(--cut-r) + 8px)' } : { left: `${centerX * 100}%` }),
+      }
     : undefined;
+  const at = (r: NRect): CSSProperties => ({ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
 
   return (
-    <div
-      ref={layerRef}
-      className={`crop-layer${isAnnotating ? ' annotating' : ''}`}
-      onPointerDown={(e) => {
-        if (e.button !== 0 && e.pointerType === 'mouse') return;
-        if ((e.target as HTMLElement | null)?.closest?.('.crop-actions')) return;
-        const el = layerRef.current;
-        if (!el) return;
-        e.preventDefault();
-        window.getSelection()?.removeAllRanges();
-        setError('');
-        const r = el.getBoundingClientRect();
-        const sx = e.clientX - r.left;
-        const sy = e.clientY - r.top;
-        activePointerRef.current = e.pointerId;
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore if capture is unavailable
-        }
-        if (annotateMode && committedRect) {
-          dragStartRef.current = { mode: 'annotate', x: sx, y: sy, w: r.width, h: r.height, cropRect: committedRect };
-          const res = normalizeSubRectInCrop(sx, sy, sx, sy, r.width, r.height, committedRect);
-          setDragBox({ ...res.rect, color: boxColor });
-          return;
-        }
-        setCropDraft(null);
-        setBoxes([]);
-        setDragBox(null);
-        dragStartRef.current = { mode: 'crop', x: sx, y: sy, w: r.width, h: r.height };
-        setDragRect({ x: sx / Math.max(1, r.width), y: sy / Math.max(1, r.height), w: 0, h: 0 });
-      }}
-      onPointerMove={(e) => {
-        if (activePointerRef.current !== e.pointerId || !dragStartRef.current) return;
-        const el = layerRef.current;
-        if (!el) return;
-        const r = el.getBoundingClientRect();
-        if (dragStartRef.current.mode === 'annotate' && dragStartRef.current.cropRect) {
-          const res = normalizeSubRectInCrop(
-            dragStartRef.current.x,
-            dragStartRef.current.y,
-            e.clientX - r.left,
-            e.clientY - r.top,
-            r.width,
-            r.height,
-            dragStartRef.current.cropRect,
-          );
-          setDragBox({ ...res.rect, color: boxColor });
-          return;
-        }
-        const { rect } = normalizeCropRect(
-          dragStartRef.current.x,
-          dragStartRef.current.y,
-          e.clientX - r.left,
-          e.clientY - r.top,
-          r.width,
-          r.height,
-        );
-        setDragRect(rect);
-      }}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
-    >
-      <div className="crop-mask">
+    <div className="crop-layer">
+      <div ref={layerRef} className="crop-hit" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={finishDrag}>
         {displayRect && (
-          <div
-            className={`crop-rect${isAnnotating ? ' annotating' : ''}`}
-            style={{
-              left: `${displayRect.x * 100}%`,
-              top: `${displayRect.y * 100}%`,
-              width: `${displayRect.w * 100}%`,
-              height: `${displayRect.h * 100}%`,
-            }}
-          >
-            {committedRect &&
-              boxes.map((b, i) => (
-                <div
-                  key={`${i}-${b.color}-${b.x.toFixed(3)}-${b.y.toFixed(3)}`}
-                  className="crop-box-mark"
-                  style={{
-                    left: `${b.x * 100}%`,
-                    top: `${b.y * 100}%`,
-                    width: `${b.w * 100}%`,
-                    height: `${b.h * 100}%`,
-                    borderColor: b.color,
-                  }}
-                />
-              ))}
-            {committedRect && dragBox && (
-              <div
-                className="crop-box-mark draft"
-                style={{
-                  left: `${dragBox.x * 100}%`,
-                  top: `${dragBox.y * 100}%`,
-                  width: `${dragBox.w * 100}%`,
-                  height: `${dragBox.h * 100}%`,
-                  borderColor: dragBox.color,
-                }}
-              />
-            )}
+          <div className={`crop-rect${isAnnotating ? ' annotating' : ''}`} style={at(displayRect)}>
+            {committedRect && boxes.map((b, i) => <div key={i} className="crop-box-mark" style={{ ...at(b), '--box': b.color } as CSSProperties} />)}
+            {committedRect && dragBox && <div className="crop-box-mark draft" style={{ ...at(dragBox), '--box': dragBox.color } as CSSProperties} />}
           </div>
         )}
       </div>
-      {committedRect && actionStyle && (
-        <div
-          className={`crop-actions${showAbove ? ' above' : ''}${alignClass}`}
-          style={actionStyle}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <div className="crop-actions-row">
+      {committedRect && (
+        <div className={`crop-actions${showAbove ? ' above' : ''}${align}`} style={actionStyle}>
+          <div className="line wrap">
             {FIGURE_QUICK_PROMPTS.map((q) => (
-              <button
-                key={q.label}
-                type="button"
-                className="btn sm primary"
-                disabled={capturing}
-                onClick={() => void sendCrop(committedRect, q.prompt, true)}
-              >
-                {capturing ? <span className="spinner" /> : <Icon name="sparkle" size={12} />}
+              <button key={q.label} type="button" className="btn sm" disabled={capturing} onClick={() => void sendCrop(committedRect, q.prompt, true)}>
                 {q.label}
               </button>
             ))}
-            <button
-              type="button"
-              className="btn sm"
-              disabled={capturing}
-              title="将截图放入问答输入框，自行输入问题"
-              onClick={() => void sendCrop(committedRect, '', false)}
-            >
-              <Icon name="send" size={12} /> 发到问答
+            <button type="button" className="btn sm primary" disabled={capturing} data-tip="把截图放进问答，自己写问题" onClick={() => void sendCrop(committedRect, '', false)}>
+              {capturing && <span className="spin" />}
+              发到问答
             </button>
-            <button
-              type="button"
-              className="icon-btn sm-ico"
-              disabled={capturing}
-              title="取消此框选"
-              onClick={() => setCropDraft(null)}
-            >
-              <Icon name="close" size={13} />
+            <button type="button" className="tool sm" disabled={capturing} aria-label="取消这次框选" data-tip="取消" onClick={() => setCropDraft(null)}>
+              <Icon name="close" size="sm" />
             </button>
           </div>
-          <div className="crop-annotate-row">
-            <button
-              type="button"
-              className={`btn sm${annotateMode ? ' active' : ''}`}
-              disabled={capturing}
-              title="在选区内画高亮方框标注重点"
-              onClick={() => setAnnotateMode((v) => !v)}
-            >
-              <Icon name="square" size={12} />
-              {annotateMode ? '画框中' : '画框'}
-              {boxes.length > 0 ? ` (${boxes.length})` : ''}
+          <div className="line wrap">
+            <button type="button" className="tool" disabled={capturing} aria-pressed={annotateMode} onClick={() => setAnnotateMode((v) => !v)}>
+              <Icon name="square" size="sm" />
+              画框{boxes.length > 0 ? ` ${boxes.length}` : ''}
             </button>
             {annotateMode &&
               CROP_BOX_COLORS.map((c) => (
-                <button
-                  key={c.hex}
-                  type="button"
-                  className={`crop-color-dot${boxColor === c.hex ? ' active' : ''}`}
-                  style={{ background: c.hex }}
-                  title={c.label}
-                  aria-label={c.label}
-                  onClick={() => setBoxColor(c.hex)}
-                />
+                <button key={c.hex} type="button" className="swatch" style={{ '--c': c.hex } as CSSProperties} aria-label={c.label} data-tip={c.label} aria-pressed={boxColor === c.hex} onClick={() => setBoxColor(c.hex)} />
               ))}
-            {annotateMode && boxes.length === 0 && <span className="crop-annotate-hint">在选区内拖拽画框</span>}
+            {annotateMode && boxes.length === 0 && <span className="hint">在选区里拖出方框</span>}
             {boxes.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  disabled={capturing}
-                  title="撤销上一个方框 (Ctrl/Cmd+Z)"
-                  onClick={() => setBoxes((prev) => prev.slice(0, -1))}
-                >
-                  <Icon name="undo" size={12} /> 撤销
+                <button type="button" className="tool" disabled={capturing} data-tip="撤销上一个框 (Ctrl/Cmd+Z)" onClick={() => setBoxes((prev) => prev.slice(0, -1))}>
+                  撤销
                 </button>
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  disabled={capturing}
-                  title="清空所有标注方框"
-                  onClick={() => setBoxes([])}
-                >
-                  <Icon name="trash" size={12} /> 清空
+                <button type="button" className="tool" disabled={capturing} onClick={() => setBoxes([])}>
+                  清空
                 </button>
               </>
             )}
           </div>
-          {error && <div className="crop-err">{error}</div>}
+          {error && <p className="hint">{error}</p>}
         </div>
       )}
     </div>

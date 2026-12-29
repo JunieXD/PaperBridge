@@ -81,3 +81,25 @@ export function strokeHitsPoint(stroke: InkStroke, nx: number, ny: number, radiu
   }
   return false;
 }
+
+/** Stroke colours are document content (stored with each stroke and exported to PDF), not UI colours. */
+export const PEN_COLORS = [
+  { hex: '#e11d48', label: '红' },
+  { hex: '#2563eb', label: '蓝' },
+  { hex: '#111827', label: '黑' },
+  { hex: '#16a34a', label: '绿' },
+  { hex: '#9333ea', label: '紫' },
+];
+
+export const HL_COLORS = [
+  { hex: '#facc15', label: '黄' },
+  { hex: '#4ade80', label: '绿' },
+  { hex: '#60a5fa', label: '蓝' },
+  { hex: '#f472b6', label: '粉' },
+];
+
+export const PEN_WIDTHS = [
+  { v: 1.5, label: '细' },
+  { v: 2.2, label: '中' },
+  { v: 3.6, label: '粗' },
+];
