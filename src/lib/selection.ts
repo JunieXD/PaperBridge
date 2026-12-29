@@ -9,6 +9,13 @@ export interface ClientBox {
   height: number;
 }
 
+export interface LocalRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface SelectionTarget {
   pageIndex: number;
   layer: InkTarget;
@@ -46,6 +53,163 @@ export function mergeRects(rects: NRect[]): NRect[] {
 }
 
 /**
+ * Merge fragmented PDF.js text-layer client rects into smooth, continuous, overlap-free visual
+ * highlight bands per line (preserving multi-column gutters and dropping `.endOfContent` artifacts).
+ */
+export function mergeVisualSelectionRects(
+  rects: ReadonlyArray<LocalRect>,
+  pageW: number,
+  pageH: number,
+): NRect[] {
+  if (!(pageW > 0 && pageH > 0) || rects.length === 0) return [];
+
+  interface Box {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    h: number;
+    cy: number;
+  }
+
+  const boxes: Box[] = [];
+  for (const r of rects) {
+    if (r.width <= 0.5 || r.height <= 0.5) continue;
+    if ((r.height > Math.max(96, pageH * 0.25) && r.width > pageW * 0.7) || r.height > pageH * 0.45) continue;
+    const x0 = Math.max(0, Math.min(pageW, r.left));
+    const y0 = Math.max(0, Math.min(pageH, r.top));
+    const x1 = Math.max(0, Math.min(pageW, r.left + r.width));
+    const y1 = Math.max(0, Math.min(pageH, r.top + r.height));
+    const h = y1 - y0;
+    if (x1 - x0 <= 0.5 || h <= 0.5) continue;
+    boxes.push({ x0, y0, x1, y1, h, cy: (y0 + y1) / 2 });
+  }
+  if (!boxes.length) return [];
+
+  boxes.sort((a, b) => a.cy - b.cy || a.x0 - b.x0);
+
+  interface LineGroup {
+    refTop: number;
+    refBottom: number;
+    refH: number;
+    refCy: number;
+    items: Box[];
+  }
+
+  const lines: LineGroup[] = [];
+  for (const b of boxes) {
+    let matched: LineGroup | null = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (b.cy - line.refBottom > line.refH * 1.5) break;
+      const overlap = Math.min(line.refBottom, b.y1) - Math.max(line.refTop, b.y0);
+      if (
+        (overlap > 0 && overlap >= Math.min(line.refH, b.h) * 0.2) ||
+        Math.abs(b.cy - line.refCy) <= Math.max(line.refH, b.h) * 0.5
+      ) {
+        matched = line;
+        break;
+      }
+    }
+    if (matched) {
+      matched.items.push(b);
+      // Promote line reference to body-sized glyphs if the line started on a small subscript/symbol.
+      if (b.h > matched.refH && b.h <= matched.refH * 2.2) {
+        matched.refTop = b.y0;
+        matched.refBottom = b.y1;
+        matched.refH = b.h;
+        matched.refCy = b.cy;
+      }
+    } else {
+      lines.push({ refTop: b.y0, refBottom: b.y1, refH: b.h, refCy: b.cy, items: [b] });
+    }
+  }
+
+  interface Band {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  }
+
+  const isCenterGutterGap = (prev: Band, curr: Band) =>
+    prev.x0 < pageW * 0.45 && prev.x1 <= pageW * 0.53 && curr.x0 >= pageW * 0.47 && curr.x1 > pageW * 0.55;
+
+  // Pass 1: merge neighboring spans within each line (absorbing sub/sup offsets and small gaps).
+  const pass1Lines: Band[][] = lines.map((line) => {
+    const sorted = [...line.items].sort((a, b) => a.x0 - b.x0);
+    const heights = sorted.map((it) => it.h).sort((a, b) => a - b);
+    const lineH = heights[Math.floor(heights.length / 2)] ?? line.refH;
+    const maxGap = Math.max(20, lineH * 2.4);
+    const merged: Band[] = [];
+    for (const it of sorted) {
+      const last = merged[merged.length - 1];
+      if (last && it.x0 - last.x1 <= maxGap) {
+        last.x0 = Math.min(last.x0, it.x0);
+        last.y0 = Math.min(last.y0, it.y0);
+        last.x1 = Math.max(last.x1, it.x1);
+        last.y1 = Math.max(last.y1, it.y1);
+      } else {
+        merged.push({ x0: it.x0, y0: it.y0, x1: it.x1, y1: it.y1 });
+      }
+    }
+    return merged;
+  });
+
+  // Pass 2: bridge missing math-glyph gaps while keeping multi-column center gutters intact.
+  let gutterLines = 0;
+  for (const row of pass1Lines) {
+    for (let i = 1; i < row.length; i++) {
+      if (isCenterGutterGap(row[i - 1], row[i])) {
+        gutterLines++;
+        break;
+      }
+    }
+  }
+  const preserveGutter = gutterLines >= 2;
+
+  const bands: Band[] = [];
+  for (const row of pass1Lines) {
+    let cur: Band | null = null;
+    for (const b of row) {
+      if (cur && !(preserveGutter && isCenterGutterGap(cur, b))) {
+        cur.x0 = Math.min(cur.x0, b.x0);
+        cur.y0 = Math.min(cur.y0, b.y0);
+        cur.x1 = Math.max(cur.x1, b.x1);
+        cur.y1 = Math.max(cur.y1, b.y1);
+      } else {
+        cur = { ...b };
+        bands.push(cur);
+      }
+    }
+  }
+
+  // Trim vertical overlap between consecutive lines at their midpoint.
+  bands.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  for (let i = 0; i < bands.length; i++) {
+    const a = bands[i];
+    for (let j = i + 1; j < bands.length; j++) {
+      const b = bands[j];
+      if (b.y0 >= a.y1) break;
+      if (a.x0 < b.x1 && b.x0 < a.x1 && a.y1 > b.y0) {
+        const mid = (a.y1 + b.y0) / 2;
+        if (mid > a.y0 + 1 && mid < b.y1 - 1) {
+          a.y1 = mid;
+          b.y0 = mid;
+        }
+      }
+    }
+  }
+
+  return bands.map((b) => ({
+    x: b.x0 / pageW,
+    y: b.y0 / pageH,
+    w: (b.x1 - b.x0) / pageW,
+    h: (b.y1 - b.y0) / pageH,
+  }));
+}
+
+/**
  * Assign browser selection client rects to the matching original or translated PDF page box.
  * Keeps the single `(layer, pageIndex)` target with the most rects, flagging `multiPage` when
  * the selection spans multiple pages or crosses between original and translated columns.
@@ -55,7 +219,7 @@ export function resolveSelectionTarget(
   originalBoxes: ReadonlyArray<ClientBox | null | undefined>,
   translatedBoxes: ReadonlyArray<ClientBox | null | undefined>,
 ): SelectionTarget | null {
-  const byTarget = new Map<string, { pageIndex: number; layer: InkTarget; rects: NRect[] }>();
+  const byTarget = new Map<string, { pageIndex: number; layer: InkTarget; localRects: LocalRect[]; pageW: number; pageH: number }>();
   const layers: Array<{ layer: InkTarget; boxes: ReadonlyArray<ClientBox | null | undefined> }> = [
     { layer: 'original', boxes: originalBoxes },
     { layer: 'translated', boxes: translatedBoxes },
@@ -72,12 +236,12 @@ export function resolveSelectionTarget(
         if (!b || b.width <= 0 || b.height <= 0) continue;
         if (cx >= b.left && cx <= b.right && cy >= b.top && cy <= b.bottom) {
           const key = `${layer}:${i}`;
-          const entry = byTarget.get(key) ?? { pageIndex: i, layer, rects: [] };
-          entry.rects.push({
-            x: (r.left - b.left) / b.width,
-            y: (r.top - b.top) / b.height,
-            w: r.width / b.width,
-            h: r.height / b.height,
+          const entry = byTarget.get(key) ?? { pageIndex: i, layer, localRects: [], pageW: b.width, pageH: b.height };
+          entry.localRects.push({
+            left: r.left - b.left,
+            top: r.top - b.top,
+            width: r.width,
+            height: r.height,
           });
           byTarget.set(key, entry);
           matched = true;
@@ -89,11 +253,11 @@ export function resolveSelectionTarget(
   }
 
   if (!byTarget.size) return null;
-  const best = [...byTarget.values()].sort((a, b) => b.rects.length - a.rects.length)[0];
+  const best = [...byTarget.values()].sort((a, b) => b.localRects.length - a.localRects.length)[0];
   return {
     pageIndex: best.pageIndex,
     layer: best.layer,
-    rects: mergeRects(best.rects),
+    rects: mergeVisualSelectionRects(best.localRects, best.pageW, best.pageH),
     multiPage: byTarget.size > 1,
   };
 }

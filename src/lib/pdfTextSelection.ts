@@ -6,12 +6,19 @@
  * Android WebView, and Chromium < 148.
  */
 
+import { mergeVisualSelectionRects, type LocalRect } from './selection';
+
 interface NavigatorUADataBrand {
   brand: string;
   version: string;
 }
 
-const textLayers = new Map<HTMLElement, HTMLElement>();
+interface TextLayerEntry {
+  endDiv: HTMLElement;
+  selLayer: HTMLElement | null;
+}
+
+const textLayers = new Map<HTMLElement, TextLayerEntry>();
 let globalAC: AbortController | null = null;
 let isPointerDown = false;
 let prevRange: Range | null = null;
@@ -47,9 +54,87 @@ function resetLayer(endDiv: HTMLElement, textLayerDiv: HTMLElement) {
   textLayerDiv.classList.remove('selecting');
 }
 
+function clearSelectionVisual(selLayer: HTMLElement | null) {
+  selLayer?.replaceChildren();
+}
+
+function clearAllSelectionVisuals() {
+  for (const { selLayer } of textLayers.values()) {
+    clearSelectionVisual(selLayer);
+  }
+}
+
+function renderSelectionVisual(
+  layer: HTMLElement,
+  endDiv: HTMLElement,
+  selLayer: HTMLElement | null,
+  selection: Selection,
+) {
+  if (!selLayer || selection.isCollapsed || selection.rangeCount === 0 || typeof layer.getBoundingClientRect !== 'function') {
+    clearSelectionVisual(selLayer);
+    return;
+  }
+  const layerBox = layer.getBoundingClientRect();
+  if (!(layerBox.width > 0 && layerBox.height > 0)) {
+    clearSelectionVisual(selLayer);
+    return;
+  }
+  const endBox = typeof endDiv.getBoundingClientRect === 'function' ? endDiv.getBoundingClientRect() : null;
+  const excludeEnd = !!(endBox && endBox.height > 40 && endBox.width > layerBox.width * 0.7);
+  const localRects: LocalRect[] = [];
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const rects = selection.getRangeAt(i).getClientRects();
+    for (let j = 0; j < rects.length; j++) {
+      const r = rects[j];
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      if (
+        cx < layerBox.left - 2 ||
+        cx > layerBox.right + 2 ||
+        cy < layerBox.top - 2 ||
+        cy > layerBox.bottom + 2
+      ) {
+        continue;
+      }
+      if (
+        excludeEnd &&
+        endBox &&
+        Math.abs(r.left - endBox.left) <= 2 &&
+        Math.abs(r.top - endBox.top) <= 2 &&
+        Math.abs(r.right - endBox.right) <= 2 &&
+        Math.abs(r.bottom - endBox.bottom) <= 2
+      ) {
+        continue;
+      }
+      localRects.push({
+        left: r.left - layerBox.left,
+        top: r.top - layerBox.top,
+        width: r.width,
+        height: r.height,
+      });
+    }
+  }
+  const bands = mergeVisualSelectionRects(localRects, layerBox.width, layerBox.height);
+  if (!bands.length) {
+    clearSelectionVisual(selLayer);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const b of bands) {
+    const div = document.createElement('div');
+    div.className = 'pdf-sel-band';
+    div.style.left = `${b.x * 100}%`;
+    div.style.top = `${b.y * 100}%`;
+    div.style.width = `${b.w * 100}%`;
+    div.style.height = `${b.h * 100}%`;
+    frag.append(div);
+  }
+  selLayer.replaceChildren(frag);
+}
+
 function resetAllLayers() {
-  for (const [layer, end] of textLayers) {
-    resetLayer(end, layer);
+  for (const [layer, { endDiv }] of textLayers) {
+    resetLayer(endDiv, layer);
   }
   prevRange = null;
 }
@@ -95,6 +180,7 @@ function enableGlobalListeners() {
     () => {
       const selection = document.getSelection();
       if (!selection || selection.rangeCount === 0) {
+        clearAllSelectionVisuals();
         resetAllLayers();
         return;
       }
@@ -110,9 +196,14 @@ function enableGlobalListeners() {
         }
       }
 
-      for (const [layer, end] of textLayers) {
-        if (active.has(layer)) layer.classList.add('selecting');
-        else resetLayer(end, layer);
+      for (const [layer, { endDiv, selLayer }] of textLayers) {
+        if (active.has(layer)) {
+          layer.classList.add('selecting');
+          renderSelectionVisual(layer, endDiv, selLayer, selection);
+        } else {
+          clearSelectionVisual(selLayer);
+          resetLayer(endDiv, layer);
+        }
       }
 
       if (active.size === 0) {
@@ -121,7 +212,7 @@ function enableGlobalListeners() {
       }
 
       if (cachedNativeSelection === undefined) {
-        const firstEnd = textLayers.values().next().value ?? null;
+        const firstEnd = textLayers.values().next().value?.endDiv ?? null;
         const uaBrands = (navigator as Navigator & { userAgentData?: { brands?: NavigatorUADataBrand[] } }).userAgentData?.brands;
         cachedNativeSelection = isNativePdfSelectionBrowser(firstEnd, navigator.userAgent, uaBrands);
       }
@@ -166,7 +257,8 @@ function enableGlobalListeners() {
       const anchorEl = anchor instanceof HTMLElement ? anchor : anchor?.parentElement ?? null;
       const parentTextLayer = anchorEl?.parentElement?.closest('.textLayer') as HTMLElement | null;
       if (!parentTextLayer || !anchorEl?.parentElement) return;
-      const endDiv = textLayers.get(parentTextLayer);
+      const entry = textLayers.get(parentTextLayer);
+      const endDiv = entry?.endDiv;
       if (!endDiv || endDiv === anchorEl) return;
 
       endDiv.style.width = parentTextLayer.style.width;
@@ -182,17 +274,31 @@ function enableGlobalListeners() {
 /** Register a mounted PDF.js `.textLayer` and its `.endOfContent` sentinel. Returns an idempotent disposer. */
 export function registerPdfTextLayer(textLayerDiv: HTMLElement, endDiv: HTMLElement): () => void {
   let disposed = false;
+  let selLayer: HTMLElement | null = null;
+  if (
+    textLayerDiv.parentElement &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function'
+  ) {
+    selLayer = document.createElement('div');
+    selLayer.className = 'pdf-sel-layer';
+    selLayer.setAttribute('aria-hidden', 'true');
+    textLayerDiv.parentElement.append(selLayer);
+    textLayerDiv.classList.add('custom-sel');
+  }
   const onMouseDown = () => {
     textLayerDiv.classList.add('selecting');
   };
   textLayerDiv.addEventListener('mousedown', onMouseDown);
-  textLayers.set(textLayerDiv, endDiv);
+  textLayers.set(textLayerDiv, { endDiv, selLayer });
   enableGlobalListeners();
 
   return () => {
     if (disposed) return;
     disposed = true;
     textLayerDiv.removeEventListener('mousedown', onMouseDown);
+    textLayerDiv.classList?.remove('custom-sel');
+    selLayer?.remove();
     resetLayer(endDiv, textLayerDiv);
     textLayers.delete(textLayerDiv);
     if (textLayers.size === 0 && globalAC) {

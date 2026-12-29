@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { NoteRecord } from '../../db/db';
-import { filterPageNotes, noteLayer, resolveSelectionTarget, type ClientBox } from '../selection';
+import {
+  filterPageNotes,
+  mergeVisualSelectionRects,
+  noteLayer,
+  resolveSelectionTarget,
+  type ClientBox,
+} from '../selection';
 
 function box(left: number, top: number, width: number, height: number): ClientBox {
   return { left, top, right: left + width, bottom: top + height, width, height };
@@ -76,5 +82,81 @@ describe('PDF selection & dual-layer highlight helpers', () => {
     expect(noteLayer(notes[2])).toBe('translated');
     expect(filterPageNotes(notes, 1, 'original')?.map((n) => n.id)).toEqual(['legacy', 'orig']);
     expect(filterPageNotes(notes, 1, 'translated')?.map((n) => n.id)).toEqual(['trans']);
+  });
+
+  it('merges fragmented Chinese + math spans, sub/sup offsets, and missing glyph gaps into one band per line', () => {
+    const pageW = 600;
+    const pageH = 800;
+    const bands = mergeVisualSelectionRects(
+      [
+        { left: 48, top: 100, width: 42, height: 16 }, // 闭而非开
+        { left: 86, top: 99, width: 38, height: 18 }, // slightly overlapping CJK span
+        { left: 132, top: 106, width: 8, height: 11 }, // subscript _4
+        { left: 142, top: 96, width: 10, height: 11 }, // superscript ^o
+        { left: 196, top: 100, width: 64, height: 16 }, // gap from missing math glyph bridged
+      ],
+      pageW,
+      pageH,
+    );
+    expect(bands).toHaveLength(1);
+    expect(bands[0].x).toBeCloseTo(48 / pageW, 5);
+    expect(bands[0].w).toBeCloseTo((260 - 48) / pageW, 5);
+    expect(bands[0].y).toBeCloseTo(96 / pageH, 5);
+    expect(bands[0].h).toBeCloseTo((117 - 96) / pageH, 5);
+  });
+
+  it('trims vertically overlapping consecutive line bands at their midpoint', () => {
+    const pageW = 500;
+    const pageH = 500;
+    const bands = mergeVisualSelectionRects(
+      [
+        { left: 50, top: 100, width: 300, height: 22 }, // y: 100..122
+        { left: 50, top: 118, width: 300, height: 22 }, // y: 118..140 -> overlap 118..122 (mid = 120)
+      ],
+      pageW,
+      pageH,
+    );
+    expect(bands).toHaveLength(2);
+    expect((bands[0].y + bands[0].h) * pageH).toBeCloseTo(120, 4);
+    expect(bands[1].y * pageH).toBeCloseTo(120, 4);
+  });
+
+  it('filters out oversized endOfContent sentinel rects', () => {
+    const pageW = 600;
+    const pageH = 800;
+    const bands = mergeVisualSelectionRects(
+      [
+        { left: 0, top: 0, width: 590, height: 780 }, // full-page sentinel
+        { left: 60, top: 120, width: 120, height: 18 },
+      ],
+      pageW,
+      pageH,
+    );
+    expect(bands).toHaveLength(1);
+    expect(bands[0].x).toBeCloseTo(60 / pageW, 5);
+    expect(bands[0].w).toBeCloseTo(120 / pageW, 5);
+  });
+
+  it('preserves center column gutter in 2-column layouts while bridging intra-column gaps', () => {
+    const pageW = 600;
+    const pageH = 800;
+    const bands = mergeVisualSelectionRects(
+      [
+        // Line 1: left column (with small formula gap) + right column
+        { left: 40, top: 100, width: 80, height: 16 },
+        { left: 170, top: 100, width: 100, height: 16 }, // x1 = 270 <= 0.53*600 (318)
+        { left: 320, top: 100, width: 220, height: 16 }, // x0 = 320 >= 0.47*600 (282)
+        // Line 2: left column + right column
+        { left: 40, top: 132, width: 230, height: 16 },
+        { left: 320, top: 132, width: 220, height: 16 },
+      ],
+      pageW,
+      pageH,
+    );
+    expect(bands).toHaveLength(4);
+    expect(bands[0].x * pageW).toBeCloseTo(40, 4);
+    expect((bands[0].x + bands[0].w) * pageW).toBeCloseTo(270, 4);
+    expect(bands[1].x * pageW).toBeCloseTo(320, 4);
+    expect((bands[1].x + bands[1].w) * pageW).toBeCloseTo(540, 4);
   });
 });

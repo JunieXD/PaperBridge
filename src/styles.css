@@ -626,6 +626,23 @@ a {
 .page .textLayer ::selection {
   background: rgba(47, 111, 222, 0.32);
 }
+.page .textLayer.custom-sel ::selection,
+.page .textLayer.custom-sel ::-moz-selection {
+  background: transparent;
+  color: transparent;
+}
+.pdf-sel-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  mix-blend-mode: multiply;
+}
+.pdf-sel-band {
+  position: absolute;
+  background: rgba(59, 130, 246, 0.28);
+  border-radius: 2px;
+}
 .page .page-loading {
   position: absolute;
   inset: 0;
@@ -4054,6 +4071,12 @@ body {
 }
 :root[data-pdf-theme='dark'] .hl-layer {
   mix-blend-mode: screen;
+}
+:root[data-pdf-theme='dark'] .pdf-sel-layer {
+  mix-blend-mode: screen;
+}
+:root[data-pdf-theme='dark'] .pdf-sel-band {
+  background: rgba(96, 165, 250, 0.34);
 }
 :root[data-pdf-theme='dark'] .hl {
   opacity: 0.78;
