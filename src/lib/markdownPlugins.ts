@@ -13,6 +13,122 @@ const SELF_SUB_SUP_RE = /^<(sub|sup)>([^<]*)<\/\1>$/i;
 const OPEN_SUB_SUP_RE = /^<(sub|sup)>$/i;
 const CLOSE_SUB_SUP_RE = /^<\/(sub|sup)>$/i;
 
+function isUnescapedDollarRun(text: string, idx: number): boolean {
+  if (text[idx] !== '$' || text[idx + 1] !== '$') return false;
+  if (idx > 0 && text[idx - 1] === '$') return false;
+  if (idx + 2 < text.length && text[idx + 2] === '$') return false;
+  let backslashes = 0;
+  for (let j = idx - 1; j >= 0 && text[j] === '\\'; j--) backslashes++;
+  return backslashes % 2 === 0;
+}
+
+/**
+ * Ensure multi-line `$$...$$` blocks and `$$` blocks starting a line always place
+ * opening and closing `$$` on their own lines, because `remark-math` otherwise treats
+ * text on the opening `$$` line as discarded metadata and fails to close blocks when
+ * `$$` shares a line with math or trailing prose.
+ */
+function normaliseDollarDisplayMath(text: string): string {
+  if (!text.includes('$$')) return text;
+  let out = '';
+  let i = 0;
+
+  while (i < text.length) {
+    const open = text.indexOf('$$', i);
+    if (open === -1) {
+      out += text.slice(i);
+      break;
+    }
+    if (!isUnescapedDollarRun(text, open)) {
+      out += text.slice(i, open + 1);
+      i = open + 1;
+      continue;
+    }
+
+    let close = -1;
+    let search = open + 2;
+    while (search < text.length) {
+      const cand = text.indexOf('$$', search);
+      if (cand === -1) break;
+      if (isUnescapedDollarRun(text, cand)) {
+        close = cand;
+        break;
+      }
+      search = cand + 1;
+    }
+    if (close === -1) {
+      out += text.slice(i);
+      break;
+    }
+
+    const inner = text.slice(open + 2, close);
+    const trimmed = inner.trim();
+    if (!trimmed) {
+      out += text.slice(i, close + 2);
+      i = close + 2;
+      continue;
+    }
+
+    const lineStart = text.lastIndexOf('\n', open - 1) + 1;
+    const linePrefix = text.slice(lineStart, open);
+    const nextNl = text.indexOf('\n', close + 2);
+    const closeLineEnd = nextNl === -1 ? text.length : nextNl;
+    const closeTrailing = text.slice(close + 2, closeLineEnd);
+
+    // Keep table rows single-line so GFM tables stay intact.
+    if (/^\s*\|/.test(linePrefix)) {
+      out += text.slice(i, open);
+      out += inner.includes('\n') ? `$${trimmed.replace(/\s*\n\s*/g, ' ')}$` : text.slice(open, close + 2);
+      i = close + 2;
+      continue;
+    }
+
+    // Leave blockquotes untouched so `>` continuation prefixes are never broken.
+    if (/^\s*>/.test(linePrefix)) {
+      out += text.slice(i, close + 2);
+      i = close + 2;
+      continue;
+    }
+
+    const needsFence = inner.includes('\n') || linePrefix.trim() === '';
+    if (!needsFence) {
+      // Inline mid-sentence `$$...$$` works as-is without breaking prose flow.
+      out += text.slice(i, close + 2);
+      i = close + 2;
+      continue;
+    }
+
+    out += text.slice(i, open);
+    if (linePrefix.trim() === '') {
+      out = out.replace(/[ \t]+$/, '');
+    } else {
+      out = out.replace(/[ \t]+$/, '');
+    }
+    if (out.length > 0) {
+      if (out.endsWith('\n\n')) {
+        // already separated by a blank line
+      } else if (out.endsWith('\n')) {
+        out += '\n';
+      } else {
+        out += '\n\n';
+      }
+    }
+
+    out += `$$\n${trimmed}\n$$`;
+
+    if (closeTrailing.trim() !== '') {
+      out += '\n\n';
+      let nextIdx = close + 2;
+      while (nextIdx < text.length && (text[nextIdx] === ' ' || text[nextIdx] === '\t')) nextIdx++;
+      i = nextIdx;
+    } else {
+      i = close + 2;
+    }
+  }
+
+  return out;
+}
+
 function convertMathOutsideCode(segment: string): string {
   // Replace \[ ... \] display delimiters first.
   const withDisplay = segment.replace(/\\\[([\s\S]+?)\\\]/g, (match, inner: string, offset: number, full: string) => {
@@ -34,11 +150,13 @@ function convertMathOutsideCode(segment: string): string {
   });
 
   // Replace \( ... \) inline delimiters (skip empty or multi-paragraph matches).
-  return withDisplay.replace(/\\\(([\s\S]+?)\\\)/g, (match, inner: string) => {
+  const withInline = withDisplay.replace(/\\\(([\s\S]+?)\\\)/g, (match, inner: string) => {
     const trimmed = inner.trim();
     if (!trimmed || /\n\s*\n/.test(inner)) return match;
     return `$${trimmed}$`;
   });
+
+  return normaliseDollarDisplayMath(withInline);
 }
 
 function normaliseInlineCodeSegment(text: string): string {
@@ -85,7 +203,7 @@ function normaliseInlineCodeSegment(text: string): string {
  * while leaving fenced code blocks and inline code spans completely untouched.
  */
 export function normaliseMath(source: string): string {
-  if (!source || (!source.includes('\\[') && !source.includes('\\('))) return source;
+  if (!source || (!source.includes('\\[') && !source.includes('\\(') && !source.includes('$$'))) return source;
 
   const lines = source.split('\n');
   let out = '';

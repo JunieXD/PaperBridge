@@ -35,6 +35,19 @@ describe('normaliseMath', () => {
     expect(normaliseMath('\\(\\) and \\[  \\]')).toBe('\\(\\) and \\[  \\]');
     expect(normaliseMath('\\(a\n\nb\\)')).toBe('\\(a\n\nb\\)');
   });
+
+  it('fences multi-line $$ blocks so remark-math does not drop opening text or swallow trailing prose', () => {
+    const input = '补集为\n$$\\mathbb{R}\\setminus\\mathbb{Z}\n=\\bigcup_{k\\in\\mathbb{Z}}(k,k+1).$$ 每个开区间 $(k,k+1)$ 都是开集。';
+    expect(normaliseMath(input)).toBe(
+      '补集为\n\n$$\n\\mathbb{R}\\setminus\\mathbb{Z}\n=\\bigcup_{k\\in\\mathbb{Z}}(k,k+1).\n$$\n\n每个开区间 $(k,k+1)$ 都是开集。',
+    );
+    expect(normaliseMath('$$\nx\n$$ 后文')).toBe('$$\nx\n$$\n\n后文');
+    expect(normaliseMath('开球 $$B(k,\\varepsilon)$$ 中')).toBe('开球 $$B(k,\\varepsilon)$$ 中');
+    expect(normaliseMath('价格 \\$$100$$')).toBe('价格 \\$$100$$');
+    expect(normaliseMath('```\n$$\na\nb\n$$\n```')).toBe('```\n$$\na\nb\n$$\n```');
+    expect(normaliseMath('`$$a\nb$$`')).toBe('`$$a\nb$$`');
+    expect(normaliseMath('$$\nstreaming...')).toBe('$$\nstreaming...');
+  });
 });
 
 describe('computeFitWidthScale & useReader fitWidth mode', () => {

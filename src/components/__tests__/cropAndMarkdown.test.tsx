@@ -126,4 +126,22 @@ describe('CropLayer & MarkdownBody render safety', () => {
     expect(html).toContain('class="sizing ');
     expect(html).not.toContain('katex-overline');
   });
+
+  it('renders multi-line $$ blocks with opening/closing inline content without dropping text or swallowing headings', () => {
+    const md = [
+      '补集为',
+      '$$\\mathbb{R}\\setminus\\mathbb{Z}',
+      '=\\bigcup_{k\\in\\mathbb{Z}}(k,k+1).$$ 每个开区间 $(k,k+1)$ 都是开集。',
+      '',
+      '### 方法二：极限点都在集合内',
+      '',
+      '对任意 $\\varepsilon>0$，开球 $$B(k,\\varepsilon)=(k-\\varepsilon,k+\\varepsilon)$$ 中都包含非整数。',
+    ].join('\n');
+    const html = renderToStaticMarkup(<MarkdownBody text={md} />);
+    expect(html).not.toContain('katex-error');
+    expect(html).not.toContain('#cc0000');
+    expect(html).toContain('<h3>方法二：极限点都在集合内</h3>');
+    expect(html).toContain('\\mathbb{R}\\setminus\\mathbb{Z}');
+    expect(html).toContain('katex-display');
+  });
 });
