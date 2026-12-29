@@ -4,13 +4,20 @@ import { db, uid, type ChatRecord } from '../../db/db';
 import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
 import {
-  COMPACT_MANUAL_MIN_MESSAGES,
-  COMPACT_TRIGGER_MESSAGES,
+  OVERFLOW_RECOVERY_BUDGET_CHARS,
+  RECENT_HISTORY_MESSAGES,
   SMART_CONTEXT_BUDGET_CHARS,
   buildCompactedChatHistory,
   buildCompactionMessages,
+  compileInstantMemory,
+  estimatePayloadTokens,
+  estimateTextTokens,
+  evaluateCompactionPlan,
+  formatContextTraceSummary,
+  isContextOverflowError,
+  isImagePayloadOverflowError,
   normalizeMemorySummary,
-  shouldTriggerCompaction,
+  type ChatContextTrace,
 } from '../../lib/chatContext';
 import {
   FIGURE_QUICK_PROMPTS,
@@ -254,6 +261,7 @@ export function ChatPanel() {
   const chatVisible = docActive && sideOpen && sideTab === 'chat';
   const chatMode = useSettings((s) => s.chatMode);
   const chatContextMode = useSettings((s) => s.chatContextMode ?? 'smart');
+  const chatCompactionMode = useSettings((s) => s.chatCompactionMode ?? 'instant');
   const cropMode = useReader((s) => s.cropMode);
   const toggleCropMode = useReader((s) => s.toggleCropMode);
   const chats = useLiveQuery(
@@ -273,6 +281,7 @@ export function ChatPanel() {
   const [navOpen, setNavOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [compactingChatId, setCompactingChatId] = useState<string | null>(null);
+  const [lastTraceState, setLastTraceState] = useState<{ chatId: string; trace: ChatContextTrace } | null>(null);
   const [navQuery, setNavQuery] = useState('');
   const [collapsedState, setCollapsedState] = useState<{ scope: string; keys: Record<string, boolean> }>({ scope: '', keys: {} });
   const [flashTurn, setFlashTurn] = useState<number | null>(null);
@@ -721,12 +730,39 @@ export function ChatPanel() {
       prevCovered: number,
       manual: boolean,
     ) => {
-      const plan = shouldTriggerCompaction(
-        fullMessages.length,
-        prevCovered,
-        manual ? COMPACT_MANUAL_MIN_MESSAGES : COMPACT_TRIGGER_MESSAGES,
-      );
-      if (!plan.shouldCompact || compactCtrlRef.current) return;
+      const s = useSettings.getState();
+      const compactionMode = s.chatCompactionMode ?? 'instant';
+      const plan = evaluateCompactionPlan(fullMessages, prevCovered, {
+        mode: compactionMode,
+        manual,
+      });
+      if (!plan.shouldCompact) return;
+
+      const slice = fullMessages.slice(prevCovered, plan.targetCoveredCount);
+      if (compactionMode === 'instant') {
+        const cleaned = compileInstantMemory({
+          prevSummary,
+          slice,
+          startTurnNumber: Math.floor(prevCovered / 2) + 1,
+        });
+        if (!cleaned) return;
+        const latest = await db.chats.get(targetChatId);
+        if (
+          !latest ||
+          (latest.memoryCoveredCount ?? 0) >= plan.targetCoveredCount ||
+          latest.messages.length < plan.targetCoveredCount
+        ) {
+          return;
+        }
+        await db.chats.update(targetChatId, {
+          memorySummary: cleaned,
+          memoryCoveredCount: plan.targetCoveredCount,
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      if (compactCtrlRef.current) return;
       let llm;
       try {
         llm = getChatLLM();
@@ -737,8 +773,6 @@ export function ChatPanel() {
       const ctrl = new AbortController();
       compactCtrlRef.current = ctrl;
       setCompactingChatId(targetChatId);
-      const s = useSettings.getState();
-      const slice = fullMessages.slice(prevCovered, plan.targetCoveredCount);
       let summaryOut = '';
       try {
         for await (const d of llm.provider.chat({
@@ -800,12 +834,20 @@ export function ChatPanel() {
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const s = useSettings.getState();
+    const compactionMode = s.chatCompactionMode ?? 'instant';
+    const mode = s.chatMode ?? 'extended';
     const finalText = trimmed || '请结合论文内容详细解读这张图表。';
     const userMsg: ChatMessage = attached.length ? { role: 'user', content: finalText, images: attached } : { role: 'user', content: finalText };
     const history = [...messages, userMsg];
     const id = chat?.id ?? uid();
     const existingMemorySummary = chat?.memorySummary;
     const existingMemoryCovered = chat?.memoryCoveredCount ?? 0;
+    const currentPage = (attached[0]?.pageIndex ?? useReader.getState().currentPage) + 1;
+    const recentQuery = history
+      .filter((m) => m.role === 'user')
+      .slice(-2)
+      .map((m) => m.content)
+      .join('\n');
     let out = '';
     let requestHasImages = attached.length > 0;
     stickToBottomRef.current = true;
@@ -826,55 +868,119 @@ export function ChatPanel() {
         ...(existingMemoryCovered > 0 ? { memoryCoveredCount: existingMemoryCovered } : {}),
       });
       setChatId(id);
-      let paperContext = '';
-      if (effectiveCtxMode !== 'none') {
-        const pages = await ensureDocPages(pdf, docId);
-        const recentQuery = history
-          .filter((m) => m.role === 'user')
-          .slice(-2)
-          .map((m) => m.content)
-          .join('\n');
-        const built = buildPaperContext(pages, {
-          query: recentQuery,
-          currentPage: (attached[0]?.pageIndex ?? useReader.getState().currentPage) + 1,
-          fullLimit: CONTEXT_CHARS,
-          ragBudget: effectiveCtxMode === 'smart' ? SMART_CONTEXT_BUDGET_CHARS : 52_000,
-          forceRetrieval: effectiveCtxMode === 'smart',
-          frontPages: effectiveCtxMode === 'smart' ? 1 : 3,
-        });
-        paperContext = `\n\n<paper>\n${built.context}\n</paper>`;
-      }
+      const pages = effectiveCtxMode !== 'none' ? await ensureDocPages(pdf, docId) : null;
       ctrl.signal.throwIfAborted();
-      setStreamStage('waiting');
-      const { apiMessages, memoryBlock } = buildCompactedChatHistory(history, {
-        memorySummary: existingMemorySummary,
-        memoryCoveredCount: existingMemoryCovered,
-      });
-      const apiHistory = prepareMultimodalHistory(apiMessages);
-      requestHasImages = apiHistory.some((m) => !!m.images?.length);
-      const mode = s.chatMode ?? 'extended';
-      const system = buildChatSystemPrompt({
-        template: s.prompts.chatSystem,
-        to: langLabel(s.targetLang),
-        title,
-        mode,
-        memoryBlock,
-        paperContext,
-        hasImages: requestHasImages,
-      });
-      for await (const d of llm.provider.chat({
-        messages: [{ role: 'system', content: system }, ...apiHistory],
-        signal: ctrl.signal,
-        temperature: llm.cfg.temperature ?? CHAT_MODE_TEMPERATURE[mode],
-      })) {
-        out += d;
-        if (!streamRafRef.current) {
-          streamRafRef.current = requestAnimationFrame(() => {
-            streamRafRef.current = 0;
-            setStreamStage('streaming');
-            setStreaming(out);
+
+      const buildAttempt = (opts: {
+        ctxMode: ChatContextMode;
+        ragBudget: number;
+        frontPages: number;
+        recentPrior: number;
+        stripCurrentImages: boolean;
+        recoveredFromOverflow: boolean;
+      }) => {
+        let paperContext = '';
+        let paperMode: ChatContextTrace['paperMode'] = 'none';
+        let selectedPages: number[] = [];
+        let totalPages = pages?.length ?? 0;
+        if (opts.ctxMode !== 'none' && pages) {
+          const built = buildPaperContext(pages, {
+            query: recentQuery,
+            currentPage,
+            fullLimit: CONTEXT_CHARS,
+            ragBudget: opts.ragBudget,
+            forceRetrieval: opts.ctxMode === 'smart',
+            frontPages: opts.frontPages,
           });
+          paperContext = `\n\n<paper>\n${built.context}\n</paper>`;
+          paperMode = built.mode === 'full' ? 'full' : 'smart';
+          selectedPages = built.selectedPages;
+          totalPages = built.totalPages;
         }
+        const compacted = buildCompactedChatHistory(history, {
+          memorySummary: existingMemorySummary,
+          memoryCoveredCount: existingMemoryCovered,
+          recentPrior: opts.recentPrior,
+          stripCurrentImages: opts.stripCurrentImages,
+        });
+        const apiHistory = prepareMultimodalHistory(compacted.apiMessages);
+        const hasImages = apiHistory.some((m) => !!m.images?.length);
+        const system = buildChatSystemPrompt({
+          template: s.prompts.chatSystem,
+          to: langLabel(s.targetLang),
+          title,
+          mode,
+          paperContext,
+          hasImages,
+        });
+        const paperTokens = estimateTextTokens(paperContext);
+        const historyTokens = estimatePayloadTokens(apiHistory);
+        const estimatedTokens = estimateTextTokens(system) + historyTokens;
+        const recentTurns = Math.ceil(Math.max(0, history.length - 1 - compacted.recentStartIndex) / 2);
+        const trace: ChatContextTrace = {
+          paperMode,
+          selectedPages,
+          totalPages,
+          paperTokens,
+          historyTokens,
+          estimatedTokens,
+          checkpointTurns: existingMemorySummary ? Math.floor(existingMemoryCovered / 2) : 0,
+          recentTurns,
+          prunedOldImages: compacted.prunedOldImages,
+          recoveredFromOverflow: opts.recoveredFromOverflow,
+          compactionMode,
+        };
+        return { wireMessages: [{ role: 'system' as const, content: system }, ...apiHistory], trace, hasImages };
+      };
+
+      const runStream = async (wireMessages: ChatMessage[]) => {
+        for await (const d of llm.provider.chat({
+          messages: wireMessages,
+          signal: ctrl.signal,
+          temperature: llm.cfg.temperature ?? CHAT_MODE_TEMPERATURE[mode],
+        })) {
+          out += d;
+          if (!streamRafRef.current) {
+            streamRafRef.current = requestAnimationFrame(() => {
+              streamRafRef.current = 0;
+              setStreamStage('streaming');
+              setStreaming(out);
+            });
+          }
+        }
+      };
+
+      const primary = buildAttempt({
+        ctxMode: effectiveCtxMode,
+        ragBudget: effectiveCtxMode === 'smart' ? SMART_CONTEXT_BUDGET_CHARS : 52_000,
+        frontPages: effectiveCtxMode === 'smart' ? 1 : 3,
+        recentPrior: RECENT_HISTORY_MESSAGES,
+        stripCurrentImages: false,
+        recoveredFromOverflow: false,
+      });
+      requestHasImages = primary.hasImages;
+      setLastTraceState({ chatId: id, trace: primary.trace });
+      setStreamStage('waiting');
+
+      try {
+        await runStream(primary.wireMessages);
+      } catch (firstErr) {
+        const firstMsg = describeError(firstErr);
+        if (out || ctrl.signal.aborted || !isContextOverflowError(firstMsg)) {
+          throw firstErr;
+        }
+        const fallback = buildAttempt({
+          ctxMode: effectiveCtxMode === 'none' ? 'none' : 'smart',
+          ragBudget: OVERFLOW_RECOVERY_BUDGET_CHARS,
+          frontPages: 1,
+          recentPrior: 0,
+          stripCurrentImages: isImagePayloadOverflowError(firstMsg) || (effectiveCtxMode === 'none' && attached.length > 0),
+          recoveredFromOverflow: true,
+        });
+        requestHasImages = fallback.hasImages;
+        setLastTraceState({ chatId: id, trace: fallback.trace });
+        setStreamStage('waiting');
+        await runStream(fallback.wireMessages);
       }
     } catch (e) {
       if (!ctrl.signal.aborted) {
@@ -925,8 +1031,12 @@ export function ChatPanel() {
   const displayActiveTurn = Math.min(Math.max(1, activeTurn), Math.max(1, turns.length));
   const showFloatNav = turns.length >= 2 || (!isAtBottom && turns.length > 0);
   const coveredCount = chat?.memoryCoveredCount ?? 0;
-  const manualCompactPlan = shouldTriggerCompaction(messages.length, coveredCount, COMPACT_MANUAL_MIN_MESSAGES);
+  const manualCompactPlan = evaluateCompactionPlan(messages, coveredCount, {
+    mode: chatCompactionMode,
+    manual: true,
+  });
   const coveredTurns = Math.floor(coveredCount / 2);
+  const activeTrace = chat && lastTraceState?.chatId === chat.id ? lastTraceState.trace : null;
 
   return (
     <>
@@ -1015,8 +1125,8 @@ export function ChatPanel() {
           <div className="chat-memory-head">
             <span className="chat-memory-meta">
               {chat.memorySummary
-                ? `已压缩前 ${coveredTurns} 轮 · 每次仅发送此记忆 + 最近 1 轮原文`
-                : '暂未生成压缩记忆（超过 3 轮后自动在后台提炼要点）'}
+                ? `已压缩前 ${coveredTurns} 轮（${chatCompactionMode === 'instant' ? '本地极速' : '智能摘要'}）`
+                : `暂未生成检查点记忆（${chatCompactionMode === 'instant' ? '本地极速 · 0 额外调用' : '智能摘要 · 按 Token 触发'}）`}
             </span>
             <div className="spacer" />
             <button
@@ -1049,6 +1159,7 @@ export function ChatPanel() {
               </button>
             )}
           </div>
+          {activeTrace && <div className="chat-memory-trace">{formatContextTraceSummary(activeTrace)}</div>}
           {chat.memorySummary && <div className="chat-memory-body">{chat.memorySummary}</div>}
         </div>
       )}

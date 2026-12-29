@@ -1764,6 +1764,18 @@ function TranslateSection() {
           <div className="hint">智能检索通过本地 BM25 挑选首页 + 当前页 + 最相关页；旧图自动占位并后台滚动压缩记忆</div>
         </div>
       </div>
+      <div className="field">
+        <label>对话记忆压缩策略</label>
+        <select
+          className="select"
+          value={s.chatCompactionMode ?? 'instant'}
+          onChange={(e) => s.set({ chatCompactionMode: e.target.value as typeof s.chatCompactionMode })}
+        >
+          <option value="instant">本地极速压缩（默认，0 额外 API 调用、公式原样保留）</option>
+          <option value="llm">智能摘要（后台调用模型提炼，语义整合更强）</option>
+        </select>
+        <div className="hint">对话超过窗口预算时自动将早期轮次压缩为记忆检查点；完整原始记录始终保留在本地与云端</div>
+      </div>
       <div className="grid2">
         <div className="field">
           <label>选中文字后</label>

@@ -1,15 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../providers/types';
 import {
+  COMPACT_TRIGGER_TOKENS,
   buildCompactedChatHistory,
   buildCompactionMessages,
+  compileInstantMemory,
+  estimateImageTokens,
+  estimatePayloadTokens,
+  estimateTextTokens,
+  evaluateCompactionPlan,
+  formatContextTraceSummary,
   formatPriorImageStub,
+  isContextOverflowError,
+  isImagePayloadOverflowError,
   normalizeMemorySummary,
   prunePriorMessage,
-  shouldTriggerCompaction,
 } from '../chatContext';
 
-describe('chatContext engineering & compaction helpers', () => {
+describe('DeepSeek Harness-inspired chatContext helpers', () => {
+  it('estimates bilingual CJK, English, LaTeX, and image token costs accurately', () => {
+    expect(estimateTextTokens('')).toBe(0);
+    const zhTokens = estimateTextTokens('机器学习中的梯度与海森矩阵定义如下');
+    const enTokens = estimateTextTokens('Gradient and Hessian matrix definitions');
+    expect(zhTokens).toBeGreaterThan(enTokens);
+    expect(estimateTextTokens('$\\overline{C}_1 = \\partial C_1$')).toBeGreaterThan(10);
+
+    expect(estimateImageTokens({})).toBe(512);
+    expect(estimateImageTokens({ width: 200, height: 200 })).toBe(255);
+    expect(estimateImageTokens({ width: 1600, height: 1200 })).toBe(1200);
+    expect(
+      estimatePayloadTokens([
+        { role: 'user', content: '解释图中结构', images: [{ mimeType: 'image/jpeg', data: 'AAA', width: 800, height: 600 }] },
+      ]),
+    ).toBeGreaterThan(600);
+  });
+
   it('replaces prior screenshots with compact stubs without mutating source messages', () => {
     const img1 = { mimeType: 'image/jpeg' as const, data: 'AAA', pageIndex: 0 };
     const img2 = { mimeType: 'image/jpeg' as const, data: 'BBB', pageIndex: 2 };
@@ -33,7 +58,37 @@ describe('chatContext engineering & compaction helpers', () => {
     expect(pruned.content).toContain('最终结论：收敛阶为二阶。');
   });
 
-  it('keeps only latest 1 prior turn, strips old images, preserves current images, and attaches memory + BM25 recall', () => {
+  it('compiles zero-LLM instant memory preserving verbatim math, citations, and archiving oldest entries on budget overflow', () => {
+    const img = { mimeType: 'image/jpeg' as const, data: 'IMG', pageIndex: 0 };
+    const slice: ChatMessage[] = [
+      { role: 'user', content: '> 原文引用\n\n这是什么符号？', images: [img] },
+      { role: 'assistant', content: '图中符号为集合闭包 $\\overline{C}_1$ 与边界 $\\partial C_1$。因此两者在离散集合中相等 (p.1)。' },
+      { role: 'user', content: '为什么闭而非开？' },
+      { role: 'assistant', content: '整数集 $C_4=\\mathbb{Z}$ 的补集是开区间并集。所以它是闭集但非开集 (p.2)。' },
+    ];
+    const mem = compileInstantMemory({ slice, startTurnNumber: 1 });
+    expect(mem).toContain('- Q1 [p.1 图] 这是什么符号？ →');
+    expect(mem).toContain('$\\overline{C}_1$');
+    expect(mem).toContain('(p.1)');
+    expect(mem).toContain('- Q2 为什么闭而非开？ →');
+    expect(mem).toContain('闭集但非开集');
+
+    // Deduplicates identical lines & archives oldest when exceeding maxChars
+    const dup = compileInstantMemory({ prevSummary: mem, slice, startTurnNumber: 1 });
+    expect(dup).toBe(mem);
+
+    const overflowed = compileInstantMemory({
+      prevSummary: Array.from({ length: 10 }, (_, i) => `- Q${i + 1} 旧问题 ${'X'.repeat(60)}`).join('\n'),
+      slice: [{ role: 'user', content: '最新问题' }, { role: 'assistant', content: '最新结论 $x^2=1$ (p.9)。' }],
+      startTurnNumber: 11,
+      maxChars: 300,
+    });
+    expect(overflowed).toContain('条记录已归档]');
+    expect(overflowed).toContain('最新问题');
+    expect(overflowed.length).toBeLessThanOrEqual(301);
+  });
+
+  it('projects checkpoint memory as a strict alternating [user, assistant] pair and supports overflow image offload', () => {
     const oldImg = { mimeType: 'image/jpeg' as const, data: 'OLD', pageIndex: 0 };
     const newImg = { mimeType: 'image/jpeg' as const, data: 'NEW', pageIndex: 4 };
     const history: ChatMessage[] = [
@@ -47,30 +102,84 @@ describe('chatContext engineering & compaction helpers', () => {
     ];
 
     const res = buildCompactedChatHistory(history, {
-      memorySummary: '- C_1 表示闭集 (p.1)\n- 主方法为 PPO-Refinery',
+      memorySummary: '- Q1 超参数 → alpha=3e-4 (p.3)',
       memoryCoveredCount: 0,
     });
 
-    // Keeps only 1 prior turn (2 messages) + current user turn
-    expect(res.apiMessages).toHaveLength(3);
-    expect(res.apiMessages[0].role).toBe('user');
-    expect(res.apiMessages[0].images).toBeUndefined();
-    expect(res.apiMessages[0].content).toContain('[此前已发送 p.1 截图]');
-    expect(res.apiMessages[1].role).toBe('assistant');
-    // Current turn images remain untouched
-    expect(res.apiMessages[2].images).toEqual([newImg]);
-    // Memory block includes both summary and BM25-recalled uncovered turn
-    expect(res.memoryBlock).toContain('<conversation_memory>');
-    expect(res.memoryBlock).toContain('PPO-Refinery');
-    expect(res.memoryBlock).toContain('3e-4');
-    expect(res.uncoveredCount).toBe(4);
+    // Strict alternating pair at head + 1 prior turn (2 msgs) + current user turn = 5 messages
+    expect(res.hasCheckpoint).toBe(true);
+    expect(res.prunedOldImages).toBe(1);
+    expect(res.apiMessages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+    expect(res.apiMessages[0].content).toContain('<conversation_checkpoint');
+    expect(res.apiMessages[0].content).toContain('alpha=3e-4');
+    expect(res.apiMessages[0].content).toContain('Relevant earlier exchange:');
+    expect(res.apiMessages[2].images).toBeUndefined();
+    expect(res.apiMessages[2].content).toContain('[此前已发送 p.1 截图]');
+    expect(res.apiMessages[4].images).toEqual([newImg]);
+
+    // Overflow image offload strips current image only when explicitly requested
+    const offloaded = buildCompactedChatHistory(history, {
+      memorySummary: '- Q1 超参数',
+      memoryCoveredCount: 4,
+      recentPrior: 0,
+      stripCurrentImages: true,
+    });
+    expect(offloaded.apiMessages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(offloaded.apiMessages[2].images).toBeUndefined();
+    expect(offloaded.apiMessages[2].content).toContain('[当前截图已卸载以适配上下文上限]');
   });
 
-  it('evaluates auto and manual compaction thresholds accurately', () => {
-    expect(shouldTriggerCompaction(4, 0, 4)).toEqual({ shouldCompact: false, targetCoveredCount: 2, pendingCount: 2 });
-    expect(shouldTriggerCompaction(4, 0, 2)).toEqual({ shouldCompact: true, targetCoveredCount: 2, pendingCount: 2 });
-    expect(shouldTriggerCompaction(6, 0, 4)).toEqual({ shouldCompact: true, targetCoveredCount: 4, pendingCount: 4 });
-    expect(shouldTriggerCompaction(6, 4, 4)).toEqual({ shouldCompact: false, targetCoveredCount: 4, pendingCount: 0 });
+  it('evaluates instant vs token-driven LLM compaction thresholds accurately', () => {
+    const shortHistory: ChatMessage[] = [
+      { role: 'user', content: '你好' },
+      { role: 'assistant', content: '你好！' },
+      { role: 'user', content: '问题 2' },
+      { role: 'assistant', content: '回答 2' },
+    ];
+    expect(evaluateCompactionPlan(shortHistory, 0, { mode: 'instant' })).toMatchObject({
+      shouldCompact: true,
+      targetCoveredCount: 2,
+      pendingCount: 2,
+    });
+    expect(evaluateCompactionPlan(shortHistory, 0, { mode: 'llm' })).toMatchObject({
+      shouldCompact: false,
+      targetCoveredCount: 2,
+      pendingCount: 2,
+    });
+    expect(evaluateCompactionPlan(shortHistory, 0, { mode: 'llm', manual: true }).shouldCompact).toBe(true);
+
+    const heavyHistory: ChatMessage[] = [
+      { role: 'user', content: '推导定理 1' },
+      { role: 'assistant', content: '长推导'.repeat(900) },
+      { role: 'user', content: '追问' },
+      { role: 'assistant', content: '简答' },
+    ];
+    const heavyPlan = evaluateCompactionPlan(heavyHistory, 0, { mode: 'llm' });
+    expect(heavyPlan.pendingTokens).toBeGreaterThanOrEqual(COMPACT_TRIGGER_TOKENS);
+    expect(heavyPlan.shouldCompact).toBe(true);
+  });
+
+  it('detects context/image overflow errors and formats single-line trace summaries', () => {
+    expect(isContextOverflowError('400: maximum context length exceeded (context_length_exceeded)')).toBe(true);
+    expect(isContextOverflowError('413 Payload Too Large')).toBe(true);
+    expect(isContextOverflowError('429 Rate limit exceeded')).toBe(false);
+    expect(isImagePayloadOverflowError('413 Request Entity Too Large')).toBe(true);
+    expect(isImagePayloadOverflowError('400: prompt is too long')).toBe(false);
+
+    const line = formatContextTraceSummary({
+      paperMode: 'smart',
+      selectedPages: [1, 3, 4],
+      totalPages: 20,
+      paperTokens: 2500,
+      historyTokens: 600,
+      estimatedTokens: 3120,
+      checkpointTurns: 3,
+      recentTurns: 1,
+      prunedOldImages: 2,
+      recoveredFromOverflow: true,
+      compactionMode: 'instant',
+    });
+    expect(line).toBe('上次发送：智能检索 p.1, p.3, p.4 · 约 3.1k tokens · 记忆 3 轮 + 最近 1 轮 · 卸载旧图 2 张 · 已自动溢出降级重试');
   });
 
   it('builds compact pure-text compaction messages and normalizes fenced summaries', () => {

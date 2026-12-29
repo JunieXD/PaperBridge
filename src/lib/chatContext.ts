@@ -1,23 +1,88 @@
 /**
- * Context engineering & lightweight compaction for Q&A sessions on APIs without prefix caching.
- *
- * Strategy:
- *  - Keep only the latest 1 prior Q&A turn (`RECENT_HISTORY_MESSAGES = 2`) in verbatim form.
- *  - Strip old base64 screenshots from prior turns into compact `[此前已发送 p.X 截图]` placeholders
- *    while preserving current-turn images untouched.
- *  - Collapse overly long prior assistant replies (head + tail) only in the API payload.
- *  - Compact older slid-out turns into a short rolling `memorySummary` stored on `ChatRecord`
- *    (with local BM25 fallback recall for any not-yet-compacted older turns).
+ * DeepSeek Harness (`dsh`)-inspired context engineering pipeline for Q&A sessions:
+ *  - Token meter (`dsh-token-meter`): bilingual CJK / Latin / LaTeX / image token estimation
+ *  - Deterministic pruner (`dsh-compaction-tool-result-pruner`): head+tail folding of long prior replies
+ *  - Image offload (`dsh-compaction-image-offload`): prior screenshot stubs & overflow current-image offload
+ *  - Dual compaction (`dsh-compaction-instant` default / `dsh-compaction-basic` LLM option)
+ *  - Checkpoint projection (`surfaceOp: replace`): keep `system` pure & prefix-cacheable by projecting
+ *    compressed memory as a strict alternating `[user, assistant]` checkpoint pair at the head of history
+ *  - Traceability ledger: compact single-line summary of what was sent on the last request
  */
 import type { ChatImage, ChatMessage } from '../providers/types';
+import type { ChatCompactionMode } from '../store/settings';
 import { tokenize } from './bm25';
 
 export const RECENT_HISTORY_MESSAGES = 2;
 export const COMPACT_TRIGGER_MESSAGES = 4;
 export const COMPACT_MANUAL_MIN_MESSAGES = 2;
+export const COMPACT_TRIGGER_TOKENS = 1400;
 export const MAX_PRIOR_ASSISTANT_CHARS = 1200;
 export const MAX_MEMORY_SUMMARY_CHARS = 1000;
+export const MAX_INSTANT_MEMORY_CHARS = 950;
 export const SMART_CONTEXT_BUDGET_CHARS = 18_000;
+export const OVERFLOW_RECOVERY_BUDGET_CHARS = 8_000;
+
+const CJK_RE = /[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/g;
+const MATH_SYNTAX_RE = /[\\^_{}$=<>|]/g;
+const CONTEXT_OVERFLOW_RE =
+  /context_length_exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long|request too large|payload too large|token limit|exceeds the maximum|max_tokens.*exceed|\b413\b/i;
+const IMAGE_PAYLOAD_OVERFLOW_RE = /\b413\b|payload too large|request too large|image.*too large|too many images/i;
+const FORMULA_RE = /\$\$[\s\S]+?\$\$|\$[^\n$]+\$/g;
+const PAGE_CITE_RE = /\(\s*p\.\s*\d+\s*\)|第\s*\d+\s*页|\bp\.\s*\d+\b/gi;
+const CONCLUSION_RE = /因此|所以|综上|结论|定义|证明|注意|therefore|conclusion|thus/i;
+
+export interface ChatContextTrace {
+  paperMode: 'smart' | 'full' | 'none';
+  selectedPages: number[];
+  totalPages: number;
+  paperTokens: number;
+  historyTokens: number;
+  estimatedTokens: number;
+  checkpointTurns: number;
+  recentTurns: number;
+  prunedOldImages: number;
+  recoveredFromOverflow: boolean;
+  compactionMode: ChatCompactionMode;
+}
+
+/** Estimate token count for bilingual Chinese/English/LaTeX text without external tokenizer dependencies. */
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  const cjkCount = text.match(CJK_RE)?.length ?? 0;
+  const mathCount = text.match(MATH_SYNTAX_RE)?.length ?? 0;
+  const otherCount = Math.max(0, text.length - cjkCount - mathCount);
+  return Math.ceil(cjkCount * 1.3 + mathCount * 0.7 + otherCount * 0.28);
+}
+
+/** Estimate visual tile token cost for an attached image. */
+export function estimateImageTokens(img: Pick<ChatImage, 'width' | 'height'>): number {
+  if (img.width && img.width > 0 && img.height && img.height > 0) {
+    return Math.max(255, Math.min(1200, Math.ceil((img.width * img.height) / 750)));
+  }
+  return 512;
+}
+
+export function estimateMessageTokens(msg: ChatMessage): number {
+  let total = 4 + estimateTextTokens(msg.content);
+  if (msg.images?.length) {
+    for (const img of msg.images) total += estimateImageTokens(img);
+  }
+  return total;
+}
+
+export function estimatePayloadTokens(messages: readonly ChatMessage[]): number {
+  let total = 0;
+  for (const m of messages) total += estimateMessageTokens(m);
+  return total;
+}
+
+export function isContextOverflowError(message: string): boolean {
+  return CONTEXT_OVERFLOW_RE.test(message);
+}
+
+export function isImagePayloadOverflowError(message: string): boolean {
+  return IMAGE_PAYLOAD_OVERFLOW_RE.test(message);
+}
 
 export function formatPriorImageStub(images: readonly ChatImage[]): string {
   const pages = [...new Set(images.map((im) => im.pageIndex).filter((p): p is number => typeof p === 'number' && p >= 0))]
@@ -47,6 +112,126 @@ function truncateText(text: string, maxChars: number): string {
   const trimmed = text.trim();
   if (trimmed.length <= maxChars) return trimmed;
   return `${trimmed.slice(0, maxChars).trimEnd()}…`;
+}
+
+function stripLeadingQuotes(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let i = 0;
+  while (i < lines.length && (/^>\s?/.test(lines[i]) || lines[i].trim() === '')) i++;
+  return lines.slice(i).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractAnswerKeypoints(content: string): string {
+  const clean = content.replace(/\r/g, '').trim();
+  if (!clean) return '';
+
+  const formulas: string[] = [];
+  for (const m of clean.matchAll(FORMULA_RE)) {
+    const f = m[0].replace(/\s+/g, ' ').trim();
+    if (f.length >= 3 && f.length <= 64 && !formulas.includes(f)) {
+      formulas.push(f);
+      if (formulas.length >= 2) break;
+    }
+  }
+
+  const cites: string[] = [];
+  for (const m of clean.matchAll(PAGE_CITE_RE)) {
+    const c = m[0].replace(/\s+/g, '').trim();
+    if (!cites.includes(c)) {
+      cites.push(c);
+      if (cites.length >= 2) break;
+    }
+  }
+
+  const sentences = clean
+    .split(/[\n。；;！？!?]+/)
+    .map((s) => s.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 4);
+
+  const primary = sentences[0] ?? '';
+  const conclusion = sentences.slice(1).find((s) => CONCLUSION_RE.test(s) && s !== primary) ?? '';
+
+  const parts: string[] = [];
+  if (primary) parts.push(truncateText(primary, 92));
+  if (conclusion) parts.push(truncateText(conclusion, 64));
+  for (const f of formulas) {
+    if (!parts.some((p) => p.includes(f))) parts.push(f);
+  }
+  const body = parts.join('；');
+  const citeSuffix = cites.length > 0 && !cites.some((c) => body.includes(c)) ? ` (${cites.join(', ')})` : '';
+  return truncateText(`${body}${citeSuffix}`, 175);
+}
+
+/**
+ * Deterministic zero-LLM local compiler compaction (inspired by `dsh-compaction-instant`).
+ * Extracts question core, verbatim LaTeX formulas, page citations, and conclusion sentences in <1ms.
+ */
+export function compileInstantMemory(opts: {
+  prevSummary?: string;
+  slice: readonly ChatMessage[];
+  startTurnNumber?: number;
+  maxChars?: number;
+}): string {
+  const maxChars = opts.maxChars ?? MAX_INSTANT_MEMORY_CHARS;
+  let archivedCount = 0;
+  const bullets: string[] = [];
+
+  if (opts.prevSummary?.trim()) {
+    for (const rawLine of opts.prevSummary.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const archMatch = /^-\s*\[更早\s*(\d+)\s*条记录已归档\]/.exec(line);
+      if (archMatch) {
+        archivedCount += Number(archMatch[1]) || 0;
+        continue;
+      }
+      if (!bullets.includes(line)) bullets.push(line);
+    }
+  }
+
+  let turnNo = Math.max(1, opts.startTurnNumber ?? 1);
+  for (let i = 0; i < opts.slice.length; i++) {
+    const m = opts.slice[i];
+    if (m.role === 'user') {
+      const next = opts.slice[i + 1];
+      const assistant = next?.role === 'assistant' ? next : undefined;
+      if (assistant) i++;
+
+      const imgPages = m.images?.length
+        ? [...new Set(m.images.map((im) => im.pageIndex).filter((p): p is number => typeof p === 'number' && p >= 0))]
+            .sort((a, b) => a - b)
+            .map((p) => `p.${p + 1}`)
+        : [];
+      const imgTag = m.images?.length
+        ? imgPages.length > 0
+          ? `[${imgPages.join('/')} 图] `
+          : '[图] '
+        : '';
+      const qCore = truncateText(stripLeadingQuotes(m.content) || m.content.replace(/\s+/g, ' ').trim(), 65);
+      const aPoints = assistant ? extractAnswerKeypoints(assistant.content) : '';
+      const entry = aPoints ? `- Q${turnNo} ${imgTag}${qCore} → ${aPoints}` : `- Q${turnNo} ${imgTag}${qCore}`;
+      if (!bullets.includes(entry)) bullets.push(entry);
+      turnNo++;
+    } else if (m.role === 'assistant') {
+      const aPoints = extractAnswerKeypoints(m.content);
+      if (aPoints) {
+        const entry = `- A${turnNo} ${aPoints}`;
+        if (!bullets.includes(entry)) bullets.push(entry);
+      }
+      turnNo++;
+    }
+  }
+
+  const render = () =>
+    archivedCount > 0 ? [`- [更早 ${archivedCount} 条记录已归档]`, ...bullets].join('\n') : bullets.join('\n');
+
+  let out = render();
+  while (out.length > maxChars && bullets.length > 1) {
+    bullets.shift();
+    archivedCount++;
+    out = render();
+  }
+  return truncateText(out, maxChars);
 }
 
 /**
@@ -106,22 +291,45 @@ export function recallUncoveredSnippet(uncovered: readonly ChatMessage[], query:
 }
 
 /**
- * Assemble the minimal API chat history + `<conversation_memory>` block for the current request.
+ * Assemble the minimal API chat history with compacted memory projected as a strict alternating
+ * `[user, assistant]` checkpoint pair at the head of `apiMessages` (keeping `system` pure).
  */
 export function buildCompactedChatHistory(
   history: readonly ChatMessage[],
-  opts?: { memorySummary?: string; memoryCoveredCount?: number; recentPrior?: number },
-): { apiMessages: ChatMessage[]; memoryBlock: string; recentStartIndex: number; uncoveredCount: number } {
+  opts?: {
+    memorySummary?: string;
+    memoryCoveredCount?: number;
+    recentPrior?: number;
+    stripCurrentImages?: boolean;
+  },
+): {
+  apiMessages: ChatMessage[];
+  recentStartIndex: number;
+  uncoveredCount: number;
+  prunedOldImages: number;
+  hasCheckpoint: boolean;
+} {
   if (history.length === 0) {
-    return { apiMessages: [], memoryBlock: '', recentStartIndex: 0, uncoveredCount: 0 };
+    return { apiMessages: [], recentStartIndex: 0, uncoveredCount: 0, prunedOldImages: 0, hasCheckpoint: false };
   }
+
+  const rawCurrent = history[history.length - 1];
+  const current: ChatMessage =
+    opts?.stripCurrentImages && rawCurrent.images?.length
+      ? {
+          role: rawCurrent.role,
+          content: rawCurrent.content.trim()
+            ? `[当前截图已卸载以适配上下文上限]\n${rawCurrent.content}`
+            : '[当前截图已卸载以适配上下文上限]',
+        }
+      : rawCurrent;
+
   if (history.length === 1) {
-    return { apiMessages: [history[0]], memoryBlock: '', recentStartIndex: 0, uncoveredCount: 0 };
+    return { apiMessages: [current], recentStartIndex: 0, uncoveredCount: 0, prunedOldImages: 0, hasCheckpoint: false };
   }
 
   const recentPrior = Math.max(0, opts?.recentPrior ?? RECENT_HISTORY_MESSAGES);
   const prior = history.slice(0, -1);
-  const current = history[history.length - 1];
 
   let recentStartIndex = Math.max(0, prior.length - recentPrior);
   // Never start the API history slice with an orphaned assistant turn.
@@ -129,39 +337,69 @@ export function buildCompactedChatHistory(
     recentStartIndex++;
   }
 
-  const prunedRecent = prior.slice(recentStartIndex).map(prunePriorMessage);
+  const recentRaw = prior.slice(recentStartIndex);
+  let prunedOldImages = 0;
+  for (const m of recentRaw) {
+    if (m.images?.length) prunedOldImages += m.images.length;
+  }
+  const prunedRecent = recentRaw.map(prunePriorMessage);
+
   const safeCovered = Math.max(0, Math.min(opts?.memoryCoveredCount ?? 0, recentStartIndex));
   const uncovered = prior.slice(safeCovered, recentStartIndex);
   const recalled = uncovered.length > 0 ? recallUncoveredSnippet(uncovered, current.content) : '';
   const summary = opts?.memorySummary?.trim() ?? '';
 
   const sections: string[] = [];
-  if (summary) sections.push(`Earlier conversation summary:\n${summary}`);
+  if (summary) sections.push(summary);
   if (recalled) sections.push(`Relevant earlier exchange:\n${recalled}`);
-  const memoryBlock = sections.length > 0 ? `\n\n<conversation_memory>\n${sections.join('\n\n')}\n</conversation_memory>` : '';
+
+  const checkpointPair: ChatMessage[] =
+    sections.length > 0
+      ? [
+          {
+            role: 'user',
+            content: `<conversation_checkpoint covered_messages="${safeCovered}">\n以下是更早对话轮次的压缩记忆（仅供参考，事实细节请以论文原文为准）：\n${sections.join('\n\n')}\n</conversation_checkpoint>`,
+          },
+          {
+            role: 'assistant',
+            content: '已了解此前对话要点，我将结合论文原文继续回答。',
+          },
+        ]
+      : [];
 
   return {
-    apiMessages: [...prunedRecent, current],
-    memoryBlock,
+    apiMessages: [...checkpointPair, ...prunedRecent, current],
     recentStartIndex,
     uncoveredCount: uncovered.length,
+    prunedOldImages,
+    hasCheckpoint: checkpointPair.length > 0,
   };
 }
 
-/** Determine whether enough older messages have slid past the active window to run compaction. */
-export function shouldTriggerCompaction(
-  totalMessages: number,
-  coveredCount = 0,
-  minPending = COMPACT_TRIGGER_MESSAGES,
-): { shouldCompact: boolean; targetCoveredCount: number; pendingCount: number } {
-  const recentStart = Math.max(0, totalMessages - RECENT_HISTORY_MESSAGES);
+/** Token-driven compaction trigger aligned with `dsh-token-meter` & `dsh-compaction-instant`. */
+export function evaluateCompactionPlan(
+  messages: readonly ChatMessage[],
+  coveredCount: number,
+  opts: { mode: ChatCompactionMode; manual?: boolean; recentPrior?: number },
+): { shouldCompact: boolean; targetCoveredCount: number; pendingCount: number; pendingTokens: number } {
+  const recentPrior = Math.max(0, opts.recentPrior ?? RECENT_HISTORY_MESSAGES);
+  let recentStart = Math.max(0, messages.length - recentPrior);
+  while (recentStart > 0 && messages[recentStart]?.role === 'assistant') {
+    recentStart--;
+  }
   const safeCovered = Math.max(0, Math.min(coveredCount, recentStart));
-  const pendingCount = recentStart - safeCovered;
-  return {
-    shouldCompact: pendingCount >= Math.max(1, minPending),
-    targetCoveredCount: recentStart,
-    pendingCount,
-  };
+  const pendingSlice = messages.slice(safeCovered, recentStart);
+  const pendingTokens = estimatePayloadTokens(pendingSlice.map(prunePriorMessage));
+
+  if (pendingSlice.length < COMPACT_MANUAL_MIN_MESSAGES) {
+    return { shouldCompact: false, targetCoveredCount: recentStart, pendingCount: pendingSlice.length, pendingTokens };
+  }
+  const shouldCompact =
+    Boolean(opts.manual) ||
+    opts.mode === 'instant' ||
+    pendingTokens >= COMPACT_TRIGGER_TOKENS ||
+    pendingSlice.length >= 6;
+  return { shouldCompact, targetCoveredCount: recentStart, pendingCount: pendingSlice.length, pendingTokens };
 }
 
 /** Build a tiny pure-text compaction prompt that merges previous memory + newly slid-out turns. */
@@ -207,4 +445,27 @@ export function normalizeMemorySummary(raw: string): string {
     .trim();
   if (stripped.length <= MAX_MEMORY_SUMMARY_CHARS) return stripped;
   return `${stripped.slice(0, MAX_MEMORY_SUMMARY_CHARS).trimEnd()}…`;
+}
+
+function formatApproxTokens(tokens: number): string {
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`;
+  return `${tokens}`;
+}
+
+/** Format a compact single-line observability ledger for the「记忆」drawer. */
+export function formatContextTraceSummary(trace: ChatContextTrace): string {
+  const modeLabel =
+    trace.paperMode === 'none'
+      ? '仅引用'
+      : trace.paperMode === 'full'
+        ? `全文 (${trace.totalPages} 页)`
+        : `智能检索 ${trace.selectedPages.map((p) => `p.${p}`).join(', ')}`;
+  const parts = [
+    `上次发送：${modeLabel}`,
+    `约 ${formatApproxTokens(trace.estimatedTokens)} tokens`,
+    trace.checkpointTurns > 0 ? `记忆 ${trace.checkpointTurns} 轮 + 最近 ${trace.recentTurns} 轮` : `最近 ${trace.recentTurns} 轮`,
+  ];
+  if (trace.prunedOldImages > 0) parts.push(`卸载旧图 ${trace.prunedOldImages} 张`);
+  if (trace.recoveredFromOverflow) parts.push('已自动溢出降级重试');
+  return parts.join(' · ');
 }
