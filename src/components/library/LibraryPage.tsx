@@ -507,7 +507,6 @@ export function LibraryPage() {
           table={table}
           empty={empty}
           row={(d) => ({
-            narrow,
             isOpen: openDocIds.has(d.id),
             hasNotes: docsWithNotes.has(d.id),
             renaming: renaming === d.id,

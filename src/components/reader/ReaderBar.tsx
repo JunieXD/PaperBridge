@@ -11,7 +11,6 @@ import { Menu, MenuItem, MenuLine } from '../../ui/Menu';
 import { Seg } from '../../ui/Seg';
 import { AppStatus } from '../shell/AppStatus';
 import { DocsMenu } from '../shell/DocsMenu';
-import { LookButton } from '../shell/LookButton';
 import { useSyncState } from '../shell/useSyncState';
 import { setImmersed } from './immersed';
 import { PageBox, ZoomBox, ZoomSteps } from './PageTools';
@@ -237,7 +236,6 @@ export function ReaderBar() {
         {tools === 'bar' && <BarTool icon="pen" label="标注" on={toolsOpen} disabled={!ready} onClick={() => r.setToolsOpen(!toolsOpen)} className="hide-narrow" />}
         <BarTool icon="search" label="查找" tip="查找 (Ctrl/Cmd+F)" on={searchOpen} disabled={!ready} onClick={() => (searchOpen ? r.closeSearch() : r.openSearch())} className="hide-narrow" />
         {nav === 'bar' && <AppStatus quiet />}
-        {nav === 'bar' && <LookButton />}
         <BarTool icon="sidebar" label="右栏" on={sideOpen} onClick={r.toggleSide} />
         <BarTool buttonRef={moreRef} icon="more" label="更多" menu on={more} disabled={!ready} onClick={() => setMore((v) => !v)} />
         <MoreMenu open={more} onClose={() => setMore(false)} anchor={moreRef} />

@@ -52,8 +52,6 @@ function Hit({ hit: { source, page, snippet, at } }: { hit: TextHit }) {
 interface RowProps {
   d: DocRecord;
   table: boolean;
-  /** 窄屏上没有并排的详情，点哪里都是打开 */
-  narrow: boolean;
   isOpen: boolean;
   hasNotes: boolean;
   renaming: boolean;
@@ -65,7 +63,7 @@ interface RowProps {
   onMenu: (d: DocRecord, x: number, y: number) => void;
 }
 
-const DocRow = memo(function DocRow({ d, table, narrow, isOpen, hasNotes, renaming, duplicateGroup, collections, hits, onRenamed, onMenu }: RowProps) {
+const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, duplicateGroup, collections, hits, onRenamed, onMenu }: RowProps) {
   const selected = useLibrary((s) => s.selectedId === d.id);
   const checked = useLibrary((s) => s.checked.includes(d.id));
   const picking = useLibrary((s) => s.checked.length > 0);
@@ -146,11 +144,8 @@ const DocRow = memo(function DocRow({ d, table, narrow, isOpen, hasNotes, renami
       }}
       onClick={(e) => {
         if (renaming) return;
-        if (e.metaKey || e.ctrlKey) toggleCheck(d.id);
-        else if (narrow) open();
-        else select(selected ? null : d.id);
+        open(e.ctrlKey || e.metaKey);
       }}
-      onDoubleClick={() => !renaming && open()}
       onAuxClick={(e) => {
         if (e.button !== 1 || !readable) return;
         e.preventDefault();

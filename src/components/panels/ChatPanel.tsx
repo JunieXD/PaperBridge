@@ -435,6 +435,11 @@ export function ChatPanel() {
   }, [chatSel]);
 
   const enterSubSession = (selectedText: string, turnNumber: number) => {
+    if (subDepth >= MAX_SUB_SESSION_DEPTH) {
+      dropChatSel();
+      setError('无法再增加新的子会话（已达 100 层上限）');
+      return;
+    }
     const source = turns.find((t) => t.turnNumber === turnNumber) ?? turns.at(-1);
     const seed: SubSessionSeed = {
       selectedText,
@@ -1289,11 +1294,11 @@ export function ChatPanel() {
           </TapButton>
           <TapButton
             className="tool"
-            data-tip={subDepth < MAX_SUB_SESSION_DEPTH ? '另开一段临时对话追问，退出就清空' : `已经 ${MAX_SUB_SESSION_DEPTH} 层，不能再开了`}
+            data-tip={subDepth < MAX_SUB_SESSION_DEPTH ? '另开一段临时对话追问，退出就清空' : '已达 100 层上限，无法再增加新的子会话'}
             disabled={busy || subDepth >= MAX_SUB_SESSION_DEPTH}
             onTap={() => enterSubSession(chatSel.text, chatSel.turn)}
           >
-            子会话
+            {subDepth < MAX_SUB_SESSION_DEPTH ? '子会话' : '无法再增加新的子会话'}
           </TapButton>
           <TapButton
             className="tool"

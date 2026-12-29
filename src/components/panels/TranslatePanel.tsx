@@ -115,18 +115,19 @@ export function TranslatePanel() {
       <div className="panel-foot">
         <div className="composer">
           <textarea
-            placeholder="也可以把要翻译的文字贴到这里"
+            placeholder="输入或粘贴要翻译的文字，Ctrl+Enter 翻译"
             aria-label="要翻译的文字"
             value={manual}
             onChange={(e) => setManual(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              submit();
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
             }}
           />
           <div>
-            <button type="button" className="send" aria-label="翻译" data-tip="翻译 (Enter)" disabled={!manual.trim()} onClick={submit}>
+            <button type="button" className="send" aria-label="翻译" data-tip="翻译 (Ctrl/Cmd+Enter)" disabled={!manual.trim()} onClick={submit}>
               <Icon name="send" />
             </button>
           </div>

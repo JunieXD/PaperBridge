@@ -335,7 +335,7 @@ function createWindow() {
     minHeight: 600,
     title: 'PaperBridge',
     icon: join(here, 'build', 'icon.png'),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? (colors?.dark.surface ?? '#1b1d22') : (colors?.light.surface ?? '#f4f6f8'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? (colors?.dark?.surface ?? '#1b1d22') : (colors?.light?.surface ?? '#f4f6f8'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(here, 'preload.cjs'),

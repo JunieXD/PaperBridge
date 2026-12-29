@@ -96,7 +96,7 @@ export function Nav() {
         <AppStatus />
         {nav === 'tabs' && <TabsMenuButton />}
         {nav === 'tabs' && <ModeButton />}
-        <LookButton />
+        {kind !== 'doc' && <LookButton />}
         <button type="button" className="tool dual" data-tip={nav === 'rail' ? undefined : '设置'} aria-label="设置" onClick={() => openSettings('providers')}>
           <Icon name="settings" />
           <span className="t">设置</span>
