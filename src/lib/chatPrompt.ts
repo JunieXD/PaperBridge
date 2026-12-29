@@ -27,6 +27,7 @@ export function buildChatSystemPrompt(opts: {
   to: string;
   title: string;
   mode: ChatMode;
+  memoryBlock?: string;
   paperContext?: string;
   hasImages?: boolean;
 }): string {
@@ -34,5 +35,5 @@ export function buildChatSystemPrompt(opts: {
   const vars: Record<string, string> = { to: opts.to, title: opts.title };
   const base = raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) => vars[k] ?? '');
   const visual = opts.hasImages ? `\n\n${IMAGE_GROUNDING_NOTE}` : '';
-  return `${base}\n\n${CHAT_MODE_PROMPTS[opts.mode]}${visual}${opts.paperContext ?? ''}`;
+  return `${base}\n\n${CHAT_MODE_PROMPTS[opts.mode]}${visual}${opts.memoryBlock ?? ''}${opts.paperContext ?? ''}`;
 }

@@ -1160,6 +1160,37 @@ a {
   max-height: 280px;
   flex: none;
 }
+.chat-memory-drawer {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+.chat-memory-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-memory-meta {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.chat-memory-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow-y: auto;
+}
 .chat-nav-bar {
   display: flex;
   align-items: center;

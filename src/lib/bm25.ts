@@ -25,6 +25,10 @@ export interface PaperContextOptions {
   fullLimit?: number;
   /** Max characters assembled when BM25 retrieval activates (default 52,000 ≈ 13-18k tokens) */
   ragBudget?: number;
+  /** Always run BM25 + reading-position retrieval when totalChars exceeds `ragBudget` (for APIs without prefix caching). */
+  forceRetrieval?: boolean;
+  /** Number of leading front-matter pages anchored during retrieval (default 3). */
+  frontPages?: number;
 }
 
 export interface PaperContextResult {
@@ -135,10 +139,11 @@ export function rankPagesBm25(pages: PageText[], query: string): { page: number;
 export function buildPaperContext(pages: PageText[], opts: PaperContextOptions): PaperContextResult {
   const fullLimit = opts.fullLimit ?? 120_000;
   const ragBudget = opts.ragBudget ?? 52_000;
+  const frontPages = Math.max(0, opts.frontPages ?? 3);
   const chunks = pages.map((p) => ({ page: p.page, text: p.text, formatted: `\n[p.${p.page}]\n${p.text}` }));
   const totalChars = chunks.reduce((acc, c) => acc + c.formatted.length, 0);
 
-  if (totalChars <= fullLimit) {
+  if ((!opts.forceRetrieval && totalChars <= fullLimit) || (opts.forceRetrieval && totalChars <= ragBudget)) {
     const context = chunks.map((c) => c.formatted).join('');
     return {
       mode: 'full',
@@ -171,8 +176,8 @@ export function buildPaperContext(pages: PageText[], opts: PaperContextOptions):
     tryAdd(p + 1);
   }
 
-  // 2. Front matter (title / abstract / TOC: pages 1..3)
-  for (let p = 1; p <= Math.min(3, pages.length); p++) tryAdd(p);
+  // 2. Front matter (title / abstract / TOC)
+  for (let p = 1; p <= Math.min(frontPages, pages.length); p++) tryAdd(p);
 
   // 3. Current reading window (currentPage and its immediate neighbours)
   if (opts.currentPage && opts.currentPage >= 1 && opts.currentPage <= pages.length) {
@@ -190,7 +195,7 @@ export function buildPaperContext(pages: PageText[], opts: PaperContextOptions):
   }
 
   const ordered = [...picked].sort((a, b) => a - b);
-  const header = `[Long document (${pages.length} pages): auto-selected ${ordered.length} most relevant pages (${ordered.map((n) => `p.${n}`).join(', ')}) via local BM25 + reading position]`;
+  const header = `[Paper context (${pages.length} pages): selected ${ordered.length} most relevant pages (${ordered.map((n) => `p.${n}`).join(', ')}) via local BM25 + reading position]`;
   const body = ordered.map((n) => byPage.get(n)!.formatted).join('');
   const context = `${header}\n${body}`;
 

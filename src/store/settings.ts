@@ -6,6 +6,7 @@ export type Theme = 'system' | 'light' | 'dark';
 export type PdfTheme = 'auto' | 'original' | 'parchment' | 'dim' | 'dark';
 export type SelectionAction = 'popup' | 'auto-translate' | 'none';
 export type ChatMode = 'extended' | 'strict';
+export type ChatContextMode = 'smart' | 'full' | 'none';
 export type TagColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
 
 export const MAX_CONCURRENCY = 3;
@@ -77,6 +78,8 @@ export interface Settings {
   prompts: PromptTemplates;
   /** Q&A answering mode: extended (paper + domain knowledge, default) or strict (paper text only). */
   chatMode: ChatMode;
+  /** Q&A paper context strategy: smart (BM25 + reading window, default), full (entire PDF), or none (quotes only). */
+  chatContextMode: ChatContextMode;
   readerFontSize: number;
   /** extract the paper's key terms into its glossary before a fresh full-text translation */
   autoTerms: boolean;
@@ -118,6 +121,7 @@ export const useSettings = create<SettingsStore>()(
       batchSize: 6,
       prompts: DEFAULT_PROMPTS,
       chatMode: 'extended',
+      chatContextMode: 'smart',
       readerFontSize: 15,
       autoTerms: true,
       tagColors: {},
@@ -161,6 +165,7 @@ export const useSettings = create<SettingsStore>()(
           concurrency: clampConcurrency(p.concurrency ?? current.concurrency),
           pdfTheme: p.pdfTheme ?? current.pdfTheme,
           chatMode: p.chatMode === 'strict' ? 'strict' : 'extended',
+          chatContextMode: p.chatContextMode === 'full' || p.chatContextMode === 'none' ? p.chatContextMode : 'smart',
           prompts: mergedPrompts,
         };
       },

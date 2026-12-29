@@ -126,6 +126,10 @@ export interface ChatRecord {
   title: string;
   messages: ChatMessage[];
   updatedAt: number;
+  /** Rolling compacted summary of older turns slid out of the active window. */
+  memorySummary?: string;
+  /** Number of leading messages in `messages` already absorbed into `memorySummary`. */
+  memoryCoveredCount?: number;
 }
 
 /** Normalized point [x (0..1), y (0..1), pressure (0..1)] for Apple Pencil / stylus ink. */

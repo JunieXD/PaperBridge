@@ -4,6 +4,15 @@ import { db, uid, type ChatRecord } from '../../db/db';
 import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
 import {
+  COMPACT_MANUAL_MIN_MESSAGES,
+  COMPACT_TRIGGER_MESSAGES,
+  SMART_CONTEXT_BUDGET_CHARS,
+  buildCompactedChatHistory,
+  buildCompactionMessages,
+  normalizeMemorySummary,
+  shouldTriggerCompaction,
+} from '../../lib/chatContext';
+import {
   FIGURE_QUICK_PROMPTS,
   MAX_PENDING_IMAGES,
   computeThumbBox,
@@ -13,7 +22,6 @@ import {
   imageDataUrl,
   peekChatThumbUrl,
   prepareMultimodalHistory,
-  selectApiChatHistory,
 } from '../../lib/chatImage';
 import { buildChatSystemPrompt, CHAT_MODE_TEMPERATURE } from '../../lib/chatPrompt';
 import { extractSelectionTextFromRange, formatQuotedFollowUp } from '../../lib/chatQuote';
@@ -24,7 +32,7 @@ import { getDocumentPages } from '../../pdf/loader';
 import type { ChatImage, ChatMessage } from '../../providers/types';
 import { describeError, getChatLLM, langLabel } from '../../services/translate';
 import { useReader } from '../../store/reader';
-import { useSettings } from '../../store/settings';
+import { useSettings, type ChatContextMode } from '../../store/settings';
 import { useTabs } from '../../store/tabs';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
@@ -245,6 +253,7 @@ export function ChatPanel() {
   const docActive = useTabs((s) => s.active.kind === 'doc' && s.active.docId === docId);
   const chatVisible = docActive && sideOpen && sideTab === 'chat';
   const chatMode = useSettings((s) => s.chatMode);
+  const chatContextMode = useSettings((s) => s.chatContextMode ?? 'smart');
   const setSettings = useSettings((s) => s.set);
   const cropMode = useReader((s) => s.cropMode);
   const toggleCropMode = useReader((s) => s.toggleCropMode);
@@ -262,9 +271,9 @@ export function ChatPanel() {
   const [streaming, setStreaming] = useState<string | null>(null);
   const [streamStage, setStreamStage] = useState<'context' | 'waiting' | 'streaming' | null>(null);
   const [error, setError] = useState('');
-  /** Whether to attach paper context (full text for normal papers, auto BM25 retrieval for 100+ page PDFs). */
-  const [includeFullText, setIncludeFullText] = useState(true);
   const [navOpen, setNavOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [compactingChatId, setCompactingChatId] = useState<string | null>(null);
   const [navQuery, setNavQuery] = useState('');
   const [collapsedState, setCollapsedState] = useState<{ scope: string; keys: Record<string, boolean> }>({ scope: '', keys: {} });
   const [flashTurn, setFlashTurn] = useState<number | null>(null);
@@ -293,6 +302,14 @@ export function ChatPanel() {
     });
   }, [navOpen]);
 
+  useEffect(() => {
+    if (!memoryOpen) return;
+    return pushAndroidBackHandler(() => {
+      setMemoryOpen(false);
+      return true;
+    });
+  }, [memoryOpen]);
+
   const setPendingImages = useCallback(
     (updater: ChatImage[] | ((prev: ChatImage[]) => ChatImage[])) => {
       setPendingState((s) => {
@@ -311,6 +328,7 @@ export function ChatPanel() {
   );
 
   const ctrlRef = useRef<AbortController | null>(null);
+  const compactCtrlRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listInnerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -484,7 +502,7 @@ export function ChatPanel() {
     if (!sideOpen || sideTab !== 'chat' || !docId || !pdf) return;
     const run = () => {
       preloadMarkdownBody();
-      if (includeFullText) void ensureDocPages(pdf, docId).catch(() => {});
+      if (chatContextMode !== 'none') void ensureDocPages(pdf, docId).catch(() => {});
     };
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(run, { timeout: 1200 });
@@ -492,7 +510,7 @@ export function ChatPanel() {
     }
     const t = setTimeout(run, 250);
     return () => clearTimeout(t);
-  }, [sideOpen, sideTab, docId, pdf, includeFullText, ensureDocPages]);
+  }, [sideOpen, sideTab, docId, pdf, chatContextMode, ensureDocPages]);
 
   useEffect(() => {
     if (!previewImg) return;
@@ -586,6 +604,7 @@ export function ChatPanel() {
   useEffect(
     () => () => {
       ctrlRef.current?.abort();
+      compactCtrlRef.current?.abort();
       if (streamRafRef.current) cancelAnimationFrame(streamRafRef.current);
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -695,6 +714,75 @@ export function ChatPanel() {
     [turns, collapsedKeys, chatScope],
   );
 
+  const runCompaction = useCallback(
+    async (
+      targetChatId: string,
+      fullMessages: ChatMessage[],
+      prevSummary: string | undefined,
+      prevCovered: number,
+      manual: boolean,
+    ) => {
+      const plan = shouldTriggerCompaction(
+        fullMessages.length,
+        prevCovered,
+        manual ? COMPACT_MANUAL_MIN_MESSAGES : COMPACT_TRIGGER_MESSAGES,
+      );
+      if (!plan.shouldCompact || compactCtrlRef.current) return;
+      let llm;
+      try {
+        llm = getChatLLM();
+      } catch (e) {
+        if (manual) setError(describeError(e));
+        return;
+      }
+      const ctrl = new AbortController();
+      compactCtrlRef.current = ctrl;
+      setCompactingChatId(targetChatId);
+      const s = useSettings.getState();
+      const slice = fullMessages.slice(prevCovered, plan.targetCoveredCount);
+      let summaryOut = '';
+      try {
+        for await (const d of llm.provider.chat({
+          messages: buildCompactionMessages({
+            title,
+            to: langLabel(s.targetLang),
+            prevSummary,
+            slice,
+          }),
+          signal: ctrl.signal,
+          temperature: 0.1,
+        })) {
+          summaryOut += d;
+        }
+        const cleaned = normalizeMemorySummary(summaryOut);
+        if (!cleaned || ctrl.signal.aborted) return;
+        const latest = await db.chats.get(targetChatId);
+        if (
+          !latest ||
+          (latest.memoryCoveredCount ?? 0) >= plan.targetCoveredCount ||
+          latest.messages.length < plan.targetCoveredCount
+        ) {
+          return;
+        }
+        await db.chats.update(targetChatId, {
+          memorySummary: cleaned,
+          memoryCoveredCount: plan.targetCoveredCount,
+          updatedAt: Date.now(),
+        });
+      } catch (e) {
+        if (manual && !ctrl.signal.aborted) {
+          setError(`记忆压缩失败：${describeError(e)}`);
+        }
+      } finally {
+        if (compactCtrlRef.current === ctrl) {
+          compactCtrlRef.current = null;
+          setCompactingChatId(null);
+        }
+      }
+    },
+    [title],
+  );
+
   const send = async (text: string, forceFullText?: boolean, overrideImages?: ChatImage[]) => {
     const attached = overrideImages ?? pendingImages;
     const trimmed = text.trim();
@@ -709,8 +797,7 @@ export function ChatPanel() {
       return;
     }
     preloadMarkdownBody();
-    const useFull = forceFullText ?? includeFullText;
-    if (forceFullText) setIncludeFullText(true);
+    const effectiveCtxMode: ChatContextMode = forceFullText ? 'full' : chatContextMode;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const s = useSettings.getState();
@@ -718,12 +805,14 @@ export function ChatPanel() {
     const userMsg: ChatMessage = attached.length ? { role: 'user', content: finalText, images: attached } : { role: 'user', content: finalText };
     const history = [...messages, userMsg];
     const id = chat?.id ?? uid();
+    const existingMemorySummary = chat?.memorySummary;
+    const existingMemoryCovered = chat?.memoryCoveredCount ?? 0;
     let out = '';
     let requestHasImages = attached.length > 0;
     stickToBottomRef.current = true;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
-    setStreamStage(useFull ? 'context' : 'waiting');
+    setStreamStage(effectiveCtxMode !== 'none' ? 'context' : 'waiting');
     setStreaming('');
     if (!overrideImages) setPendingImages([]);
     setInput('');
@@ -734,10 +823,12 @@ export function ChatPanel() {
         title: chat?.title ?? finalText.slice(0, 40),
         messages: history,
         updatedAt: Date.now(),
+        ...(existingMemorySummary ? { memorySummary: existingMemorySummary } : {}),
+        ...(existingMemoryCovered > 0 ? { memoryCoveredCount: existingMemoryCovered } : {}),
       });
       setChatId(id);
       let paperContext = '';
-      if (useFull) {
+      if (effectiveCtxMode !== 'none') {
         const pages = await ensureDocPages(pdf, docId);
         const recentQuery = history
           .filter((m) => m.role === 'user')
@@ -748,12 +839,19 @@ export function ChatPanel() {
           query: recentQuery,
           currentPage: (attached[0]?.pageIndex ?? useReader.getState().currentPage) + 1,
           fullLimit: CONTEXT_CHARS,
+          ragBudget: effectiveCtxMode === 'smart' ? SMART_CONTEXT_BUDGET_CHARS : 52_000,
+          forceRetrieval: effectiveCtxMode === 'smart',
+          frontPages: effectiveCtxMode === 'smart' ? 1 : 3,
         });
         paperContext = `\n\n<paper>\n${built.context}\n</paper>`;
       }
       ctrl.signal.throwIfAborted();
       setStreamStage('waiting');
-      const apiHistory = prepareMultimodalHistory(selectApiChatHistory(history));
+      const { apiMessages, memoryBlock } = buildCompactedChatHistory(history, {
+        memorySummary: existingMemorySummary,
+        memoryCoveredCount: existingMemoryCovered,
+      });
+      const apiHistory = prepareMultimodalHistory(apiMessages);
       requestHasImages = apiHistory.some((m) => !!m.images?.length);
       const mode = s.chatMode ?? 'extended';
       const system = buildChatSystemPrompt({
@@ -761,6 +859,7 @@ export function ChatPanel() {
         to: langLabel(s.targetLang),
         title,
         mode,
+        memoryBlock,
         paperContext,
         hasImages: requestHasImages,
       });
@@ -788,7 +887,11 @@ export function ChatPanel() {
         streamRafRef.current = 0;
       }
       // update (not put): if the chat was deleted meanwhile it stays deleted
-      if (out) await db.chats.update(id, { messages: [...history, { role: 'assistant', content: out }], updatedAt: Date.now() });
+      if (out) {
+        const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
+        await db.chats.update(id, { messages: nextMessages, updatedAt: Date.now() });
+        void runCompaction(id, nextMessages, existingMemorySummary, existingMemoryCovered, false);
+      }
       setStreaming(null);
       setStreamStage(null);
       ctrlRef.current = null;
@@ -822,6 +925,9 @@ export function ChatPanel() {
 
   const displayActiveTurn = Math.min(Math.max(1, activeTurn), Math.max(1, turns.length));
   const showFloatNav = turns.length >= 2 || (!isAtBottom && turns.length > 0);
+  const coveredCount = chat?.memoryCoveredCount ?? 0;
+  const manualCompactPlan = shouldTriggerCompaction(messages.length, coveredCount, COMPACT_MANUAL_MIN_MESSAGES);
+  const coveredTurns = Math.floor(coveredCount / 2);
 
   return (
     <>
@@ -832,6 +938,7 @@ export function ChatPanel() {
           onChange={(e) => {
             setChatId(e.target.value || '');
             setNavOpen(false);
+            setMemoryOpen(false);
           }}
           disabled={streaming !== null}
           aria-label="对话"
@@ -844,11 +951,28 @@ export function ChatPanel() {
           ))}
         </select>
         <div className="spacer" />
+        {chat && (chat.memorySummary || turns.length >= 2) && (
+          <button
+            type="button"
+            className={`btn sm${memoryOpen ? ' primary' : chat.memorySummary ? ' active' : ''}`}
+            onClick={() => {
+              setMemoryOpen((v) => !v);
+              setNavOpen(false);
+            }}
+            title="查看、手动压缩或清空本对话的滚动记忆摘要"
+          >
+            {compactingChatId === chat.id ? <span className="spinner" /> : <Icon name="sparkle" size={12} />}
+            {compactingChatId === chat.id ? '压缩中' : '记忆'}
+          </button>
+        )}
         {turns.length > 0 && (
           <button
             type="button"
             className={`btn sm${navOpen ? ' primary' : ''}`}
-            onClick={() => setNavOpen((v) => !v)}
+            onClick={() => {
+              setNavOpen((v) => !v);
+              setMemoryOpen(false);
+            }}
             title="打开本对话目录与搜索，快速跳转到任意一轮问答"
           >
             <Icon name="list" size={13} /> 目录 {turns.length}
@@ -860,6 +984,7 @@ export function ChatPanel() {
           onClick={() => {
             setChatId('');
             setNavOpen(false);
+            setMemoryOpen(false);
           }}
           disabled={streaming !== null}
         >
@@ -873,9 +998,11 @@ export function ChatPanel() {
             title="删除此对话"
             onClick={() => {
               if (confirm('删除此对话？')) {
+                if (compactCtrlRef.current) compactCtrlRef.current.abort();
                 void db.chats.delete(chat.id);
                 setChatId(null);
                 setNavOpen(false);
+                setMemoryOpen(false);
               }
             }}
           >
@@ -883,6 +1010,41 @@ export function ChatPanel() {
           </button>
         )}
       </div>
+
+      {memoryOpen && chat && (
+        <div className="chat-memory-drawer">
+          <div className="chat-memory-head">
+            <span className="chat-memory-meta">
+              {chat.memorySummary
+                ? `已压缩前 ${coveredTurns} 轮 · 每次仅发送此记忆 + 最近 1 轮原文`
+                : '暂未生成压缩记忆（超过 3 轮后自动在后台提炼要点）'}
+            </span>
+            <div className="spacer" />
+            <button
+              type="button"
+              className="btn sm"
+              disabled={streaming !== null || compactingChatId !== null || !manualCompactPlan.shouldCompact}
+              onClick={() => void runCompaction(chat.id, messages, chat.memorySummary, coveredCount, true)}
+            >
+              {compactingChatId === chat.id ? '压缩中…' : '立即压缩'}
+            </button>
+            {(chat.memorySummary || coveredCount > 0) && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={streaming !== null}
+                onClick={() => {
+                  if (compactCtrlRef.current) compactCtrlRef.current.abort();
+                  void db.chats.update(chat.id, { memorySummary: '', memoryCoveredCount: 0, updatedAt: Date.now() });
+                }}
+              >
+                清空记忆
+              </button>
+            )}
+          </div>
+          {chat.memorySummary && <div className="chat-memory-body">{chat.memorySummary}</div>}
+        </div>
+      )}
 
       {navOpen && turns.length > 0 && (
         <div className="chat-nav-drawer">
@@ -1058,19 +1220,38 @@ export function ChatPanel() {
               严格仅原文
             </button>
           </div>
-          <button
-            type="button"
-            className={`filter-pill chat-toggle-pill${includeFullText ? ' active' : ''}`}
-            disabled={streaming !== null}
-            title={
-              includeFullText
-                ? '当前会附带论文全文作为上下文（回答跨段落问题更准确；点击切换为仅发送引用段落以节省 token）'
-                : '当前仅发送你引用/输入的段落与对话历史（省 90%+ token、响应更快；点击切换为附带全文）'
-            }
-            onClick={() => setIncludeFullText((v) => !v)}
-          >
-            {includeFullText ? '✓ 附带全文上下文' : '仅当前引用（省 Token）'}
-          </button>
+          <div className="filter-group" role="group" aria-label="正文上下文">
+            <button
+              type="button"
+              className={`filter-pill${chatContextMode === 'smart' ? ' active' : ''}`}
+              disabled={streaming !== null}
+              aria-pressed={chatContextMode === 'smart'}
+              title="默认推荐（适合无前缀缓存接口）：本地 BM25 自动挑选首页 + 当前页 + 提及页 + 最相关页（约 1.8 万字），大幅省 Token 且响应更快"
+              onClick={() => setSettings({ chatContextMode: 'smart' })}
+            >
+              智能检索
+            </button>
+            <button
+              type="button"
+              className={`filter-pill${chatContextMode === 'full' ? ' active' : ''}`}
+              disabled={streaming !== null}
+              aria-pressed={chatContextMode === 'full'}
+              title="发送论文全文作为上下文（超长 PDF 仍自动切换 BM25；适合支持 Prefix Prompt Caching 的官方接口）"
+              onClick={() => setSettings({ chatContextMode: 'full' })}
+            >
+              全文
+            </button>
+            <button
+              type="button"
+              className={`filter-pill${chatContextMode === 'none' ? ' active' : ''}`}
+              disabled={streaming !== null}
+              aria-pressed={chatContextMode === 'none'}
+              title="仅发送当前引用段落、截图与会话记忆，最省 Token"
+              onClick={() => setSettings({ chatContextMode: 'none' })}
+            >
+              仅引用
+            </button>
+          </div>
           <button
             type="button"
             className={`filter-pill chat-toggle-pill${cropMode ? ' active' : ''}`}

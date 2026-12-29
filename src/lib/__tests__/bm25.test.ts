@@ -61,4 +61,44 @@ describe('Zero-dependency bilingual BM25 long-PDF retriever', () => {
     expect(res.context).toContain('3e-4');
     expect(res.usedChars).toBeLessThan(res.totalChars * 0.25);
   });
+
+  it('supports forceRetrieval for smart mode on medium PDFs while keeping tiny PDFs full', () => {
+    const tiny: PageText[] = [
+      { page: 1, text: 'Short intro page.' },
+      { page: 2, text: 'Short conclusion page.' },
+    ];
+    const tinyRes = buildPaperContext(tiny, {
+      query: 'intro',
+      currentPage: 1,
+      ragBudget: 18_000,
+      forceRetrieval: true,
+      frontPages: 1,
+    });
+    expect(tinyRes.mode).toBe('full');
+
+    const filler = 'Standard methodology discussion on optimization steps and convergence bounds. '.repeat(25);
+    const medium: PageText[] = Array.from({ length: 20 }, (_, i) => ({
+      page: i + 1,
+      text:
+        i === 0
+          ? 'Title: Fast Dual Solver. Abstract: overview.'
+          : i === 15
+            ? 'Theorem 4 proves quadratic convergence rate under strong convexity with Hessian bound L=4.2.'
+            : filler,
+    }));
+    const medRes = buildPaperContext(medium, {
+      query: 'Theorem 4 Hessian bound',
+      currentPage: 5,
+      fullLimit: 120_000,
+      ragBudget: 12_000,
+      forceRetrieval: true,
+      frontPages: 1,
+    });
+    expect(medRes.totalChars).toBeLessThan(120_000);
+    expect(medRes.mode).toBe('bm25');
+    expect(medRes.selectedPages).toContain(1);
+    expect(medRes.selectedPages).toContain(5);
+    expect(medRes.selectedPages).toContain(16);
+    expect(medRes.usedChars).toBeLessThan(medRes.totalChars);
+  });
 });
