@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { useSettings } from '../../store/settings';
-import { DEFAULT_LOOK, PAPERS, readLook, type Look, type PaperId } from '../look';
+import { DEFAULT_LOOK, PAPERS, readLook, sanitizeFontName, type Look, type PaperId } from '../look';
 import { namedPaper } from '../paper';
-import { resolveTheme } from '../resolve';
+import { previewVars, resolveTheme } from '../resolve';
+import { STYLES } from '../styles';
 import { loadMaterial } from '../styles/material';
 import { STYLE_IDS } from '../types';
 
@@ -59,4 +60,49 @@ it('交给外壳的顶栏色和底色总是 #rrggbb', () => {
       }
     }
   }
+});
+
+describe('每个主题的独立界面字体', () => {
+  it('不同风格互不影响，且自动跟随或被译文字体覆盖', () => {
+    const tunes = {
+      book: { font: 'sans' as const },
+      classic: { font: 'kai' as const },
+      ink: { font: { custom: 'LXGW WenKai' } },
+    };
+    const bookTheme = themeOf({ style: 'book', tunes }, 'light');
+    expect(bookTheme.vars['--font-ui']).toContain('PingFang SC');
+    expect(bookTheme.vars['--font-head']).toBe(bookTheme.vars['--font-ui']);
+    expect(bookTheme.vars['--font-read']).toBe(bookTheme.vars['--font-ui']);
+
+    const classicTheme = themeOf({ style: 'classic', tunes, readFont: 'serif' }, 'light');
+    expect(classicTheme.vars['--font-ui']).toContain('Kaiti SC');
+    expect(classicTheme.vars['--font-read']).toContain('Songti SC');
+
+    const inkTheme = themeOf({ style: 'ink', tunes }, 'light');
+    expect(inkTheme.vars['--font-ui'].startsWith("'LXGW WenKai', ")).toBe(true);
+    expect(inkTheme.vars['--font-head']).toBe(inkTheme.vars['--font-ui']);
+
+    const preview = previewVars('classic', { mode: 'light', paper: 'auto', readSize: 15, look: { ...DEFAULT_LOOK, style: 'book', tunes } }, env);
+    expect(preview['--font-ui']).toContain('Kaiti SC');
+  });
+
+  it('过滤危险字符，拒绝非法预设和空自定义名', () => {
+    expect(sanitizeFontName(`"LXGW; {}()/*<>@:\nWenKai"， 'PingFang SC', a, b, c, d`)).toBe('LXGW WenKai, PingFang SC, a, b');
+    const look = readLook({
+      tunes: {
+        book: { font: { custom: ';{}()/*' } },
+        classic: { font: 'comic' },
+        plain: { font: { custom: 'Inter;background:red' } },
+      },
+    });
+    expect(look.tunes.book?.font).toBeUndefined();
+    expect(look.tunes.classic?.font).toBeUndefined();
+    expect(look.tunes.plain?.font).toEqual({ custom: 'Interbackgroundred' });
+  });
+});
+
+it('书卷风格的阅读顶栏排布沿用原版', () => {
+  expect(STYLES.book.layout.nav).toBe(STYLES.classic.layout.nav);
+  expect(STYLES.book.layout.labels).toBe(STYLES.classic.layout.labels);
+  expect(STYLES.book.layout.title).toBe(STYLES.classic.layout.title);
 });

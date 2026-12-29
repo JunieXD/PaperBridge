@@ -804,6 +804,17 @@
     max-width: 340px;
   }
 
+  .font-custom {
+    width: 100%;
+    max-width: 340px;
+  }
+
+  .option-c > .seg {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
   .slider {
     display: grid;
     grid-template-columns: 34px minmax(0, 1fr);

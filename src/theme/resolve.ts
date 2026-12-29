@@ -1,6 +1,6 @@
 import { contrast, fade, fromHex, inkOn, mix, ok } from './color';
 import { completeColors, DEFAULT_SHAPE, KAI, MONO, SANS, SERIF } from './defaults';
-import type { Look, Mode, PaperId, TopChoice, Tune } from './look';
+import { sanitizeFontName, type Look, type Mode, type PaperId, type TopChoice, type Tune, type UiFontChoice } from './look';
 import { paperVars, resolvePaper } from './paper';
 import { STYLES } from './styles';
 import { materialRoles } from './styles/material';
@@ -82,6 +82,19 @@ function topColors(choice: Tinted, colors: Colors, accent: Accent, dark: boolean
 
 const DENSITY = { compact: { h: -3, row: -3, item: -6, bar: -4 }, normal: { h: 0, row: 0, item: 0, bar: 0 }, roomy: { h: 4, row: 5, item: 10, bar: 6 } };
 const FONTS = { sans: SANS, serif: SERIF, kai: KAI };
+const UI_FONTS = { sans: SANS, serif: SERIF, kai: KAI, mono: MONO };
+
+function resolveUiFont(choice: UiFontChoice | undefined, fallback: string): string | null {
+  if (!choice) return null;
+  if (typeof choice === 'string') return UI_FONTS[choice];
+  const clean = sanitizeFontName(choice.custom);
+  if (!clean) return null;
+  const quoted = clean
+    .split(', ')
+    .map((name) => `'${name}'`)
+    .join(', ');
+  return `${quoted}, ${fallback}`;
+}
 
 function shapeVars(style: StyleDef, input: ThemeInput, env: Env): Vars {
   const { look } = input;
@@ -108,7 +121,12 @@ function shapeVars(style: StyleDef, input: ThemeInput, env: Env): Vars {
   out['--h-top'] = height(s.hTop, d.bar, 46);
   out['--h-head'] = height(s.hHead, d.bar, 46);
   if (look.motion === 'less' || env.reducedMotion) out['--pop-from'] = 'none';
-  out['--font-read'] = look.readFont === 'auto' ? s.fontUi : FONTS[look.readFont];
+  const customFont = resolveUiFont(look.tunes[style.id]?.font, s.fontUi);
+  const fontUi = customFont ?? s.fontUi;
+  const fontHead = customFont ?? s.fontHead;
+  out['--font-ui'] = fontUi;
+  out['--font-head'] = fontHead;
+  out['--font-read'] = look.readFont === 'auto' ? fontUi : FONTS[look.readFont];
   out['--fs-read'] = px(input.readSize);
   out['--font-mono'] = MONO;
   if (look.readLead) out['--lead'] = String(look.readLead);

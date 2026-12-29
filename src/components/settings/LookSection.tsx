@@ -3,7 +3,7 @@ import { useSettings } from '../../store/settings';
 import { useTheme } from '../../theme/runtime';
 import { Icon } from '../../ui/Icon';
 import { Seg } from '../../ui/Seg';
-import { AccentPicker, BasePicker, ModePicker, Option, PaperPicker, TopPicker } from '../look/Pickers';
+import { AccentPicker, BasePicker, FontPicker, ModePicker, Option, PaperPicker, TopPicker } from '../look/Pickers';
 import { StyleCards } from '../look/StyleCards';
 
 function Stepper({ label, value, text, min, max, step, onChange }: { label: string; value: number; text: string; min: number; max: number; step: number; onChange: (v: number) => void }) {
@@ -36,10 +36,10 @@ export function LookSection() {
 
       <section className="options">
         <div className="line">
-          <h3 className="grow">颜色</h3>
+          <h3 className="grow">配色与字体</h3>
           {tuned && (
             <button type="button" className="link small" onClick={() => setTune(style.id, null)}>
-              恢复「{style.name}」默认配色
+              恢复「{style.name}」默认外观
             </button>
           )}
         </div>
@@ -57,6 +57,9 @@ export function LookSection() {
             <BasePicker />
           </Option>
         )}
+        <Option label="字体" hint="按当前风格独立保存，切换风格时互不影响。">
+          <FontPicker />
+        </Option>
       </section>
 
       <section className="options">

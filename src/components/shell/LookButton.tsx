@@ -3,7 +3,7 @@ import { openSettings } from '../../lib/nav';
 import { useTheme } from '../../theme/runtime';
 import { Icon } from '../../ui/Icon';
 import { Popover } from '../../ui/Popover';
-import { AccentPicker, ModePicker, Option, PaperPicker, TopPicker } from '../look/Pickers';
+import { AccentPicker, FontPicker, ModePicker, Option, PaperPicker, TopPicker } from '../look/Pickers';
 import { StyleCards } from '../look/StyleCards';
 
 /** 外观：换风格、明暗、主题色、顶栏和论文纸，点了马上看到。更多的在设置里。 */
@@ -28,6 +28,9 @@ export function LookButton({ align = 'end' }: { align?: 'start' | 'end' }) {
           </Option>
           <Option label="顶栏">
             <TopPicker />
+          </Option>
+          <Option label="字体">
+            <FontPicker compact />
           </Option>
           <Option label="论文纸">
             <PaperPicker />

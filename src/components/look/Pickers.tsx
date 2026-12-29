@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { fromHex, ok } from '../../theme/color';
-import { PAPERS, type Look, type TopChoice } from '../../theme/look';
+import { PAPERS, type Look, type TopChoice, type UiFontPreset } from '../../theme/look';
 import { customPaper, DARK_FROM, namedPaper } from '../../theme/paper';
 import { accentOf, accentSwatch, topGround } from '../../theme/resolve';
 import { useTheme } from '../../theme/runtime';
@@ -206,6 +206,50 @@ export function PaperPicker() {
         <div className="sliders">
           <Slider label="色相" value={Math.round(own.h)} min={0} max={359} stops={HUES.map((h) => ok(90, 0.06, h))} onChange={(h) => tune({ h })} />
           <Slider label="深浅" value={own.depth} min={0} max={100} stops={[shade(0), `${shade(DARK_FROM)} ${DARK_FROM}%`, `${shade(DARK_FROM + 1)} ${DARK_FROM}%`, shade(100)]} onChange={(depth) => tune({ depth })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 界面字体：按风格独立保存，支持预设与本机自定义字体名称。 */
+export function FontPicker({ compact = false }: { compact?: boolean }) {
+  const look = useSettings((s) => s.look);
+  const setTune = useSettings((s) => s.setTune);
+  const style = STYLES[useTheme((s) => s.style)];
+  const font = look.tunes[style.id]?.font;
+  const mode: 'auto' | UiFontPreset | 'custom' = !font ? 'auto' : typeof font === 'string' ? font : 'custom';
+  const customValue = typeof font === 'object' ? font.custom : '';
+  const options: { value: 'auto' | UiFontPreset | 'custom'; label: string }[] = [
+    { value: 'auto', label: compact ? '默认' : '跟随风格' },
+    { value: 'sans', label: '黑体' },
+    { value: 'serif', label: '宋体' },
+    { value: 'kai', label: '楷体' },
+    ...(!compact || mode === 'mono' ? [{ value: 'mono' as const, label: '等宽' }] : []),
+    { value: 'custom', label: '自定义' },
+  ];
+  return (
+    <>
+      <Seg
+        label={`${style.name}界面字体`}
+        value={mode}
+        onChange={(next) => {
+          if (next === 'auto') setTune(style.id, { font: undefined });
+          else if (next === 'custom') setTune(style.id, { font: { custom: customValue } });
+          else setTune(style.id, { font: next });
+        }}
+        options={options}
+      />
+      {mode === 'custom' && (
+        <div className="font-custom">
+          <input
+            type="text"
+            className="input"
+            aria-label="自定义字体名称"
+            placeholder="输入本机字体名，如 PingFang SC、霞鹜文楷"
+            value={customValue}
+            onChange={(e) => setTune(style.id, { font: { custom: e.target.value } })}
+          />
         </div>
       )}
     </>

@@ -214,32 +214,30 @@
     backdrop-filter: blur(24px) saturate(1.6);
   }
 
-  /* ---------- 书卷：文武线，一粗一细 */
-  [data-style='book'] :is(.nav, .readerbar) {
-    padding-right: 22px;
-    padding-bottom: 6px;
-    padding-left: 22px;
+  /* ---------- 书卷：原版标签页排布，配线装书文武线 */
+  [data-style='book'] .doctab[aria-selected='true'],
+  [data-style='book'] .navitem[aria-current] {
+    font-weight: 700;
+    box-shadow:
+      0 -1px 0 var(--top-line),
+      1px 0 0 var(--top-line),
+      -1px 0 0 var(--top-line);
+  }
+
+  [data-style='book'] .readerbar {
+    padding-bottom: 5px;
     background-image: linear-gradient(var(--ink), var(--ink)), linear-gradient(var(--ink), var(--ink));
     background-position:
       50% calc(100% - 3px),
       50% 100%;
     background-size:
-      calc(100% - 40px) 2px,
-      calc(100% - 40px) 1px;
+      calc(100% - 24px) 2px,
+      calc(100% - 24px) 1px;
     background-repeat: no-repeat;
     box-shadow: none;
   }
 
-  [data-style='book'] .navitem {
-    font-size: 18px;
-    padding: 0 10px;
-  }
-
-  [data-style='book'] .opendoc .navitem {
-    font-size: var(--fs-2);
-  }
-
-  [data-style='book'] :is(.navitem[aria-current], .tool:not(.star):is([aria-pressed='true'], [aria-expanded='true'])) {
+  [data-style='book'] .tool:not(.star):is([aria-pressed='true'], [aria-expanded='true']) {
     background-color: transparent;
     color: var(--accent);
     font-weight: 700;
@@ -268,7 +266,7 @@
   }
 
   [data-style='book'] :is(.pane, .pager) {
-    margin-top: 14px;
+    margin-top: 8px;
   }
 
   [data-style='book'] .libside .row > .i {

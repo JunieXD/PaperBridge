@@ -18,11 +18,28 @@ export type PaperId = (typeof PAPERS)[number]['id'];
 export type TopChoice = 'none' | 'accent' | 'tint' | 'dark' | { l: number; c: number; h: number };
 const NAMED_TOPS = ['none', 'accent', 'tint', 'dark'] as const;
 
-/** 每种风格各记各的配色。没有的项跟随风格。 */
+/** 每种风格的界面字体：黑体、宋体、楷体、等宽，或用户指定的本机字体名。 */
+export const UI_FONT_PRESETS = ['sans', 'serif', 'kai', 'mono'] as const;
+export type UiFontPreset = (typeof UI_FONT_PRESETS)[number];
+export type UiFontChoice = UiFontPreset | { custom: string };
+
+/** 过滤自定义字体名称，仅保留安全的字体族名列表。 */
+export function sanitizeFontName(raw: string): string {
+  return raw
+    .split(/[,，]/)
+    .map((part) => part.replace(/['"\\;{}()/*<>@:\r\n\t]/g, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 4)
+    .join(', ')
+    .slice(0, 80);
+}
+
+/** 每种风格各记各的配色与界面字体。没有的项跟随风格。 */
 export interface Tune {
   accent?: Accent;
   base?: { h: number; c: number };
   top?: TopChoice;
+  font?: UiFontChoice;
 }
 
 export interface Look {
@@ -74,10 +91,17 @@ function readTune(raw: unknown): Tune {
   const accent = obj(t?.accent);
   const base = obj(t?.base);
   const top = obj(t?.top);
+  const font = obj(t?.font);
   if (accent) out.accent = { h: num(accent.h, 0, 360, 260), s: num(accent.s, 0, 1.6, 1) };
   if (base) out.base = { h: num(base.h, 0, 360, 260), c: num(base.c, 0, 0.05, 0.01) };
   if (top) out.top = { l: num(top.l, 0, 100, 30), c: num(top.c, 0, 0.25, 0.02), h: num(top.h, 0, 360, 260) };
   else if (NAMED_TOPS.includes(t?.top as (typeof NAMED_TOPS)[number])) out.top = t!.top as (typeof NAMED_TOPS)[number];
+  if (font && typeof font.custom === 'string') {
+    const clean = sanitizeFontName(font.custom);
+    if (clean) out.font = { custom: clean };
+  } else if (UI_FONT_PRESETS.includes(t?.font as UiFontPreset)) {
+    out.font = t!.font as UiFontPreset;
+  }
   return out;
 }
 
