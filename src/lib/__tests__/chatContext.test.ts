@@ -4,8 +4,10 @@ import {
   COMPACT_TRIGGER_TOKENS,
   MAX_INSTANT_MEMORY_CHARS,
   MAX_MEMORY_SUMMARY_CHARS,
+  MAX_SUB_SESSION_DEPTH,
   buildCompactedChatHistory,
   buildCompactionMessages,
+  buildNestedParentSummary,
   buildSubSessionChatHistory,
   compileInstantMemory,
   estimateImageTokens,
@@ -285,5 +287,33 @@ describe('DeepSeek Harness-inspired chatContext helpers', () => {
     // Source array untouched
     expect(subHistory[0].images).toHaveLength(1);
     expect(subHistory[4].images).toHaveLength(1);
+  });
+
+  it('caps recursive sub-sessions at depth 5 and bounds nested parent summaries while keeping pinned rules', () => {
+    expect(MAX_SUB_SESSION_DEPTH).toBe(5);
+
+    let summary = '- [长期要求] 所有推导均不得跳步\n- Q1 主会话初始定义 C_4 = Z';
+    for (let depth = 1; depth <= MAX_SUB_SESSION_DEPTH; depth++) {
+      summary = buildNestedParentSummary(
+        {
+          selectedText: `第 ${depth} 层聚焦概念：${'K'.repeat(50)}`,
+          parentMemorySummary: summary,
+          parentPinnedRules: '- 所有推导均不得跳步',
+        },
+        [
+          { role: 'user', content: `第 ${depth} 层问题 ${'Q'.repeat(80)}` },
+          { role: 'assistant', content: `第 ${depth} 层结论：满足不等式 $a_${depth} \\le b_${depth}$ (p.${depth})。${'A'.repeat(120)}` },
+        ],
+        650,
+      );
+      expect(summary.length).toBeLessThanOrEqual(651);
+      expect(summary).toContain('[长期要求] 所有推导均不得跳步');
+      expect(summary).toContain(`[上层聚焦] 第 ${depth} 层聚焦概念`);
+    }
+    expect(summary).toContain(`第 ${MAX_SUB_SESSION_DEPTH} 层`);
+    expect(summary).toContain('条记录已归档]');
+
+    const emptyNested = buildNestedParentSummary({ selectedText: '   ' }, []);
+    expect(emptyNested).toBe('');
   });
 });

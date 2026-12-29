@@ -21,6 +21,7 @@ export const MAX_MEMORY_SUMMARY_CHARS = 1500;
 export const MAX_INSTANT_MEMORY_CHARS = 1500;
 export const SMART_CONTEXT_BUDGET_CHARS = 18_000;
 export const OVERFLOW_RECOVERY_BUDGET_CHARS = 8_000;
+export const MAX_SUB_SESSION_DEPTH = 5;
 
 const CJK_RE = /[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/g;
 const MATH_SYNTAX_RE = /[\\^_{}$=<>|]/g;
@@ -460,6 +461,35 @@ export interface SubSessionSeed {
 }
 
 /**
+ * Compress a parent sub-session's seed + messages into a strictly bounded summary
+ * for the next nested level (keeps pinned standing rules and prevents 5-level growth).
+ */
+export function buildNestedParentSummary(
+  parentSeed: SubSessionSeed,
+  parentMessages: readonly ChatMessage[],
+  maxChars = 1000,
+): string {
+  const parts: string[] = [];
+  if (parentSeed.parentMemorySummary?.trim()) {
+    parts.push(parentSeed.parentMemorySummary.trim());
+  }
+  const focus = parentSeed.selectedText.replace(/\s+/g, ' ').trim();
+  if (focus) {
+    parts.push(`- [上层聚焦] ${truncateText(focus, 120)}`);
+  }
+  if (parentMessages.length > 0) {
+    const subMem = compileInstantMemory({
+      slice: parentMessages,
+      maxChars: Math.max(300, Math.floor(maxChars * 0.6)),
+    });
+    if (subMem) parts.push(subMem);
+  }
+  const combined = parts.join('\n').trim();
+  if (!combined) return '';
+  return compileInstantMemory({ prevSummary: combined, slice: [], maxChars });
+}
+
+/**
  * Assemble an ephemeral sub-session API payload with parent context and the highlighted selection
  * clearly labeled inside a hidden checkpoint pair (never shown in the sub-session UI).
  */
@@ -526,7 +556,7 @@ export function buildSubSessionChatHistory(
   }
 
   sections.push(
-    `<focused_selection>\n用户在主会话中框选并希望深入追问的重点片段（该上下文仅传给模型、不在页面重复展示；请直接结合主会话背景与论文原文围绕此片段作答）：\n${truncateText(seed.selectedText, 1200)}\n</focused_selection>`,
+    `<focused_selection>\n用户在上层会话中框选并希望深入追问的重点片段（该上下文仅传给模型、不在页面重复展示；请直接结合上层会话背景与论文原文围绕此片段作答）：\n${truncateText(seed.selectedText, 1200)}\n</focused_selection>`,
   );
 
   if (olderSubMemory) {

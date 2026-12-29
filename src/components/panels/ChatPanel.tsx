@@ -4,11 +4,13 @@ import { db, uid, type ChatRecord } from '../../db/db';
 import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
 import {
+  MAX_SUB_SESSION_DEPTH,
   OVERFLOW_RECOVERY_BUDGET_CHARS,
   RECENT_HISTORY_MESSAGES,
   SMART_CONTEXT_BUDGET_CHARS,
   buildCompactedChatHistory,
   buildCompactionMessages,
+  buildNestedParentSummary,
   buildSubSessionChatHistory,
   compileInstantMemory,
   estimatePayloadTokens,
@@ -59,6 +61,13 @@ const QUICK = [
 /** Leave room for the answer; ~4 chars per token is a rough upper bound for English. */
 const CONTEXT_CHARS = 120_000;
 const BOTTOM_THRESHOLD_PX = 64;
+
+interface EphemeralSubSession {
+  id: string;
+  seed: SubSessionSeed;
+  messages: ChatMessage[];
+  returnScrollTop: number;
+}
 
 const StreamingMarkdown = memo(function StreamingMarkdown({ text }: { text: string }) {
   const { stable, tail } = useMemo(() => splitStreamingMarkdown(text), [text]);
@@ -298,18 +307,22 @@ export function ChatPanel() {
     below: boolean;
     turnNumber?: number;
   } | null>(null);
-  const [subSessionState, setSubSessionState] = useState<{
-    id: string;
+  const [subStackState, setSubStackState] = useState<{
     docId: string | null;
-    seed: SubSessionSeed;
-    messages: ChatMessage[];
-  } | null>(null);
+    frames: EphemeralSubSession[];
+  }>({ docId: null, frames: [] });
   const chatSelActedRef = useRef<typeof chatSelState>(null);
   const chatSelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mainScrollTopRef = useRef<number | null>(null);
-  const restoreMainScrollRef = useRef(false);
+  const pendingRestoreScrollRef = useRef<{ docId: string | null; scrollTop: number } | null>(null);
+  const subDepthRef = useRef(0);
+  const prevSubDepthRef = useRef(0);
 
-  const subSession = subSessionState && subSessionState.docId === docId ? subSessionState : null;
+  const subStack = useMemo(
+    () => (subStackState.docId === docId ? subStackState.frames : []),
+    [subStackState, docId],
+  );
+  const subDepth = subStack.length;
+  const subSession = subDepth > 0 ? subStack[subDepth - 1] : null;
   const pendingImages = pendingState.docId === docId ? pendingState.images : [];
   const previewImg = previewState && previewState.docId === docId ? previewState.img : null;
 
@@ -430,17 +443,20 @@ export function ChatPanel() {
 
   const enterSubSession = useCallback(
     (selText: string, sourceTurnNum?: number) => {
-      if (ctrlRef.current) return;
-      mainScrollTopRef.current = listRef.current?.scrollTop ?? 0;
-      const pinned = (pinnedDraftState?.chatId === chat?.id ? pinnedDraftState?.value : chat?.pinnedRules)?.trim() || undefined;
-      const parentMem =
-        chat?.memorySummary?.trim() ||
-        (messages.length > 0
-          ? compileInstantMemory({ slice: messages.slice(0, Math.max(0, messages.length - 2)), maxChars: 900 }) || undefined
-          : undefined);
+      if (ctrlRef.current || subDepth >= MAX_SUB_SESSION_DEPTH) return;
+      const returnScrollTop = listRef.current?.scrollTop ?? 0;
+      const pinned = subSession
+        ? subSession.seed.parentPinnedRules
+        : (pinnedDraftState?.chatId === chat?.id ? pinnedDraftState?.value : chat?.pinnedRules)?.trim() || undefined;
+      const parentMem = subSession
+        ? buildNestedParentSummary(subSession.seed, subSession.messages, 1000) || undefined
+        : chat?.memorySummary?.trim() ||
+          (messages.length > 0
+            ? compileInstantMemory({ slice: messages.slice(0, Math.max(0, messages.length - 2)), maxChars: 900 }) || undefined
+            : undefined);
       const sourceTurn =
-        (sourceTurnNum ? turns.find((t) => t.turnNumber === sourceTurnNum) : undefined) ??
-        turns[turns.length - 1];
+        (sourceTurnNum ? displayTurns.find((t) => t.turnNumber === sourceTurnNum) : undefined) ??
+        displayTurns[displayTurns.length - 1];
       const seed: SubSessionSeed = {
         selectedText: selText,
         parentPinnedRules: pinned,
@@ -448,6 +464,7 @@ export function ChatPanel() {
         sourceTurnQuestion: sourceTurn ? sourceTurn.question || sourceTurn.quote : undefined,
         sourceTurnAnswer: sourceTurn ? sourceTurn.assistants.map((a) => a.content).join('\n\n') : undefined,
       };
+      pendingRestoreScrollRef.current = null;
       setChatSelState(null);
       window.getSelection()?.removeAllRanges();
       setNavOpen(false);
@@ -455,10 +472,14 @@ export function ChatPanel() {
       setError('');
       setPendingImages([]);
       setInput('');
-      setSubSessionState({ id: uid(), docId, seed, messages: [] });
+      const frame: EphemeralSubSession = { id: uid(), seed, messages: [], returnScrollTop };
+      setSubStackState((cur) => ({
+        docId,
+        frames: [...(cur.docId === docId ? cur.frames : []), frame],
+      }));
       requestAnimationFrame(() => inputRef.current?.focus());
     },
-    [chat, docId, messages, pinnedDraftState, setPendingImages, turns],
+    [chat, displayTurns, docId, messages, pinnedDraftState, setPendingImages, subDepth, subSession],
   );
 
   const exitSubSession = useCallback(() => {
@@ -471,9 +492,27 @@ export function ChatPanel() {
     setInput('');
     setChatSelState(null);
     window.getSelection()?.removeAllRanges();
-    restoreMainScrollRef.current = true;
-    setSubSessionState(null);
-  }, [setPendingImages]);
+    const popped = subStack[subStack.length - 1];
+    pendingRestoreScrollRef.current = popped ? { docId, scrollTop: popped.returnScrollTop } : null;
+    setSubStackState((cur) =>
+      cur.docId === docId && cur.frames.length > 0 ? { docId, frames: cur.frames.slice(0, -1) } : cur,
+    );
+  }, [docId, setPendingImages, subStack]);
+
+  const exitAllSubSessions = useCallback(() => {
+    ctrlRef.current?.abort();
+    ctrlRef.current = null;
+    setStreaming(null);
+    setStreamStage(null);
+    setError('');
+    setPendingImages([]);
+    setInput('');
+    setChatSelState(null);
+    window.getSelection()?.removeAllRanges();
+    const rootScroll = subStack[0]?.returnScrollTop;
+    pendingRestoreScrollRef.current = rootScroll !== undefined ? { docId, scrollTop: rootScroll } : null;
+    setSubStackState({ docId: null, frames: [] });
+  }, [docId, setPendingImages, subStack]);
 
   useEffect(() => {
     if (!subSession) return;
@@ -655,31 +694,49 @@ export function ChatPanel() {
     }
   }, []);
 
-  // Restore main scroll position when silently exiting a sub-session.
-  const isInSubSession = Boolean(subSession);
+  // Restore parent scroll position on pop, or reset to top when entering a deeper empty sub-session.
   useLayoutEffect(() => {
-    if (isInSubSession || !restoreMainScrollRef.current) return;
-    restoreMainScrollRef.current = false;
+    const prevDepth = prevSubDepthRef.current;
+    prevSubDepthRef.current = subDepth;
+    subDepthRef.current = subDepth;
     const el = listRef.current;
-    const saved = mainScrollTopRef.current;
-    mainScrollTopRef.current = null;
-    if (!el || saved === null) return;
-    const apply = () => {
-      el.scrollTop = saved;
-      prevScrollTopRef.current = el.scrollTop;
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
-      stickToBottomRef.current = nearBottom;
-      isAtBottomRef.current = nearBottom;
-      setIsAtBottom(nearBottom);
-    };
-    apply();
-    const raf = requestAnimationFrame(apply);
-    return () => cancelAnimationFrame(raf);
-  }, [isInSubSession]);
+    const pending = pendingRestoreScrollRef.current;
+    if (pending !== null && pending.docId === docId && subDepth < prevDepth) {
+      pendingRestoreScrollRef.current = null;
+      if (!el) return;
+      const apply = () => {
+        el.scrollTop = pending.scrollTop;
+        prevScrollTopRef.current = el.scrollTop;
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
+        stickToBottomRef.current = nearBottom;
+        isAtBottomRef.current = nearBottom;
+      };
+      apply();
+      const raf = requestAnimationFrame(() => {
+        apply();
+        setIsAtBottom(isAtBottomRef.current);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    if (pending !== null && pending.docId !== docId) {
+      pendingRestoreScrollRef.current = null;
+    }
+    if (subDepth > prevDepth) {
+      pendingRestoreScrollRef.current = null;
+      if (el) {
+        el.scrollTop = 0;
+        prevScrollTopRef.current = 0;
+      }
+      stickToBottomRef.current = true;
+      isAtBottomRef.current = true;
+      const raf = requestAnimationFrame(() => setIsAtBottom(true));
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [docId, subDepth]);
 
   // Snap to the latest turn every time Q&A becomes visible or conversation changes.
   useLayoutEffect(() => {
-    if (!chatVisible || isInSubSession || restoreMainScrollRef.current) return;
+    if (!chatVisible || subDepthRef.current > 0 || pendingRestoreScrollRef.current !== null) return;
     stickToBottomRef.current = true;
     const needsBottomSync = !isAtBottomRef.current;
     isAtBottomRef.current = true;
@@ -690,7 +747,7 @@ export function ChatPanel() {
       snapToLatest();
     });
     return () => cancelAnimationFrame(raf);
-  }, [chatVisible, chatScope, isInSubSession, snapToLatest]);
+  }, [chatVisible, chatScope, snapToLatest]);
 
   // Keep pinned to the bottom as async Dexie data, lazy Markdown/KaTeX, images, or streaming expand height.
   useEffect(() => {
@@ -965,7 +1022,12 @@ export function ChatPanel() {
     setInput('');
     try {
       if (activeSub) {
-        setSubSessionState((cur) => (cur && cur.id === activeSub.id ? { ...cur, messages: history } : cur));
+        setSubStackState((cur) => {
+          if (cur.docId !== docId || cur.frames.length === 0) return cur;
+          const top = cur.frames[cur.frames.length - 1];
+          if (top.id !== activeSub.id) return cur;
+          return { docId, frames: [...cur.frames.slice(0, -1), { ...top, messages: history }] };
+        });
       } else {
         await db.chats.put({
           id,
@@ -1111,7 +1173,12 @@ export function ChatPanel() {
       if (out) {
         const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
         if (activeSub) {
-          setSubSessionState((cur) => (cur && cur.id === activeSub.id ? { ...cur, messages: nextMessages } : cur));
+          setSubStackState((cur) => {
+            if (cur.docId !== docId || cur.frames.length === 0) return cur;
+            const top = cur.frames[cur.frames.length - 1];
+            if (top.id !== activeSub.id) return cur;
+            return { docId, frames: [...cur.frames.slice(0, -1), { ...top, messages: nextMessages }] };
+          });
         } else {
           // update (not put): if the chat was deleted meanwhile it stays deleted
           await db.chats.update(id, { messages: nextMessages, updatedAt: Date.now() });
@@ -1169,12 +1236,30 @@ export function ChatPanel() {
     <>
       {subSession ? (
         <div className="panel-head chat-panel-head chat-sub-head">
-          <button type="button" className="btn sm" onClick={exitSubSession} title="返回主会话并静默清空此临时子会话">
-            <Icon name="back" size={14} /> 返回主会话
+          <button
+            type="button"
+            className="btn sm"
+            onClick={exitSubSession}
+            title={subDepth === 1 ? '返回主会话并静默清空此临时子会话' : `返回第 ${subDepth - 1} 层子会话并静默清空当前层`}
+          >
+            <Icon name="back" size={14} /> {subDepth === 1 ? '返回主会话' : `返回第 ${subDepth - 1} 层`}
           </button>
           <span className="chat-sub-badge">
-            <Icon name="branch" size={12} /> 临时子会话 · 退出自动清空
+            <Icon name="branch" size={12} /> 子会话 {subDepth}/{MAX_SUB_SESSION_DEPTH} · 退出清空
           </span>
+          {subDepth >= 2 && (
+            <>
+              <div className="spacer" />
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={exitAllSubSessions}
+                title="直接返回主会话并静默清空全部临时子会话"
+              >
+                主会话
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <div className="panel-head chat-panel-head">
@@ -1389,7 +1474,11 @@ export function ChatPanel() {
           {displayMessages.length === 0 && streaming === null && (
             <div className="empty" style={{ paddingTop: 16 }}>
               {subSession ? (
-                <p>已带入主会话上下文与所选内容，直接输入问题即可追问（退出后自动清空）。</p>
+                <p>
+                  {subDepth === 1
+                    ? '已带入主会话上下文与所选内容，直接输入问题即可追问（退出后自动清空）。'
+                    : `已带入上层会话上下文与所选内容（第 ${subDepth}/${MAX_SUB_SESSION_DEPTH} 层），直接输入问题即可追问（退出返回上一层并清空）。`}
+                </p>
               ) : (
                 <>
                   <p>{chatMode === 'extended' ? '基于论文内容提问，并结合领域知识做补充分析。' : '严格仅依据论文原文回答，适合严谨核查。'}</p>
@@ -1613,12 +1702,16 @@ export function ChatPanel() {
           >
             <Icon name="sparkle" size={13} /> 提问
           </button>
-          {!subSession && (
+          {subDepth < MAX_SUB_SESSION_DEPTH && (
             <button
               type="button"
               className="btn sm"
               disabled={streaming !== null}
-              title="开启临时子会话深入追问（自动带入主会话上下文与所选内容，退出后静默删除）"
+              title={
+                subDepth === 0
+                  ? '开启临时子会话深入追问（自动带入当前上下文与所选内容，退出后静默删除）'
+                  : `继续开启第 ${subDepth + 1}/${MAX_SUB_SESSION_DEPTH} 层临时子会话追问（退出后返回上一层并静默删除）`
+              }
               onPointerDown={(e) => {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                 e.preventDefault();
