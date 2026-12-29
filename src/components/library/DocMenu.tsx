@@ -29,25 +29,25 @@ export function CollectionItems({ ids, collections, inside, onDone }: { ids: str
     onDone();
     if (inside?.includes(col.id)) {
       await removeFromCollection(ids, col.id);
-      toast(`从「${col.name}」里拿出来了`);
+      toast(`已从「${col.name}」移除`);
     } else {
       await addToCollection(ids, col.id);
-      toast(`${many(ids.length)}放进「${col.name}」了`);
+      toast(`已将${many(ids.length)}加入「${col.name}」`);
     }
   };
   const create = async () => {
     onDone();
-    const name = await askText({ title: '新建分类', label: '名字', confirm: '新建并放进去' });
+    const name = await askText({ title: '新建分类', label: '名称', confirm: '新建并加入' });
     if (!name) return;
     await addToCollection(ids, (await createCollection(name)).id);
-    toast(`${many(ids.length)}放进「${name}」了`);
+    toast(`已将${many(ids.length)}加入「${name}」`);
   };
   return (
     <>
       {tree.length > 8 && (
         <div className="search menu-find">
           <Icon name="search" size="sm" />
-          <input placeholder="找分类" aria-label="找分类" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+          <input placeholder="筛选分类" aria-label="筛选分类" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
         </div>
       )}
       {shown.map(({ col, depth }) => (
@@ -93,10 +93,10 @@ export function DocMenu({ at, docs, collections, onClose, onRename, onDownload }
     if (ids.includes(useLibrary.getState().selectedId ?? '')) select(null);
     useLibrary.getState().setChecked([]);
     await trashDocs(ids);
-    toast(`${many(ids.length)}移到回收站了`, 'trash');
+    toast(`已将${many(ids.length)}移至回收站`, 'trash');
   };
   const destroy = async () => {
-    if (!(await confirmAction({ title: `彻底删除${many(ids.length)}？`, body: 'PDF、笔记和翻译缓存一起删，找不回来。', confirm: '彻底删除', danger: true }))) return;
+    if (!(await confirmAction({ title: `彻底删除${many(ids.length)}？`, body: '将永久删除 PDF、笔记与翻译缓存，此操作不可恢复。', confirm: '彻底删除', danger: true }))) return;
     if (ids.includes(useLibrary.getState().selectedId ?? '')) select(null);
     await deleteTrashed(ids);
   };
@@ -105,11 +105,11 @@ export function DocMenu({ at, docs, collections, onClose, onRename, onDownload }
     <Menu open={!!at} onClose={onClose} anchor={at ?? { x: 0, y: 0 }} label="论文">
       {doc?.deletedAt ? (
         <>
-          <MenuItem icon="restore" onSelect={() => void restoreDocs(ids).then(() => toast('放回文库了'))}>
-            放回文库
+          <MenuItem icon="restore" onSelect={() => void restoreDocs(ids).then(() => toast('已还原至文库'))}>
+            还原至文库
           </MenuItem>
           <MenuItem icon="info" onSelect={() => select(doc.id)}>
-            看详情
+            查看详情
           </MenuItem>
           <MenuLine />
           <MenuItem icon="trash" danger onSelect={() => void destroy()}>
@@ -129,23 +129,23 @@ export function DocMenu({ at, docs, collections, onClose, onRename, onDownload }
             )}
             {!several && (
               <MenuItem icon="info" onSelect={() => select(doc.id)}>
-                看详情
+                查看详情
               </MenuItem>
             )}
             {!several && (
               <MenuItem icon="edit" onSelect={() => onRename(doc.id)}>
-                改标题
+                重命名
               </MenuItem>
             )}
             <MenuLine />
-            <SubMenu icon="folder" label="放进分类">
+            <SubMenu icon="folder" label="添加到分类">
               <CollectionItems ids={ids} collections={collections} inside={several ? undefined : doc.collectionIds} onDone={onClose} />
             </SubMenu>
             {inCollection && (
-              <MenuItem onSelect={() => void removeFromCollection(ids, inCollection).then(() => toast('从这个分类里拿出来了'))}>从这个分类里拿出来</MenuItem>
+              <MenuItem onSelect={() => void removeFromCollection(ids, inCollection).then(() => toast('已从当前分类移除'))}>从当前分类移除</MenuItem>
             )}
             <MenuItem icon="star" onSelect={() => void setStarred(ids, !doc.starred)}>
-              {doc.starred ? '去掉星标' : '加星标'}
+              {doc.starred ? '取消星标' : '添加星标'}
             </MenuItem>
             <div className="menu-tools">
               <Seg<ReadStatus>
@@ -171,7 +171,7 @@ export function DocMenu({ at, docs, collections, onClose, onRename, onDownload }
             )}
             <MenuLine />
             <MenuItem icon="trash" danger onSelect={() => void trash()}>
-              移到回收站
+              移至回收站
             </MenuItem>
           </>
         )

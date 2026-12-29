@@ -38,7 +38,7 @@ function ProxyFields({ hint, onEnter }: { hint?: string; onEnter?: () => void })
         <input className="input" value={proxyUrl} onChange={(e) => set({ proxyUrl: e.target.value.trim() })} placeholder={hint || 'http://127.0.0.1:8787'} />
       </label>
       <label className="field">
-        <span>代理令牌（没有就空着）</span>
+        <span>代理令牌（可选）</span>
         <input className="input" type="password" autoComplete="off" value={proxyToken} onChange={(e) => set({ proxyToken: e.target.value.trim() })} onKeyDown={(e) => e.key === 'Enter' && onEnter?.()} />
       </label>
     </div>
@@ -333,7 +333,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
   const ownUrl = cfg.kind !== 'baidu' && cfg.kind !== 'youdao';
   const urlField = (
     <label className="field">
-      <span>接口地址{cfg.kind !== 'openai' && '（空着就用官方的）'}</span>
+      <span>接口地址{cfg.kind !== 'openai' && '（留空使用官方默认地址）'}</span>
       <input className="input" value={cfg.baseUrl ?? ''} onChange={(e) => patch({ baseUrl: e.target.value.trim() || undefined })} placeholder={BASE_URLS[cfg.kind] ?? ''} />
     </label>
   );
@@ -358,7 +358,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
         <div className="cols">
           <label className="field">
             <span>名称</span>
-            <input className="input" value={cfg.name} onChange={(e) => patch({ name: e.target.value })} placeholder="比如：学校接口" />
+            <input className="input" value={cfg.name} onChange={(e) => patch({ name: e.target.value })} placeholder="例如：学校接口" />
           </label>
           <label className="field">
             <span>接口类型</span>
@@ -377,7 +377,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="现成的">
+              <optgroup label="常用预设">
                 {PROVIDER_PRESETS.map((p) => (
                   <option key={p.label} value={p.label}>
                     {p.label}
@@ -405,9 +405,9 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
             autoComplete="off"
             value={cfg.apiKey}
             onChange={(e) => patch({ apiKey: e.target.value.trim() })}
-            placeholder={cfg.kind === 'openai' ? '本机的 Ollama 可以空着' : ''}
+            placeholder={cfg.kind === 'openai' ? '本地 Ollama 可留空' : ''}
           />
-          <button type="button" className="tool" aria-label={showKey ? '藏起来' : '显示'} data-tip={showKey ? '藏起来' : '显示'} onClick={() => setShowKey((v) => !v)}>
+          <button type="button" className="tool" aria-label={showKey ? '隐藏' : '显示'} data-tip={showKey ? '隐藏' : '显示'} onClick={() => setShowKey((v) => !v)}>
             <Icon name={showKey ? 'eyeOff' : 'eye'} />
           </button>
         </span>
@@ -436,7 +436,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
             </div>
             {cfg.kind === 'openai' && (
               <button type="button" className="btn" disabled={fetchingModels} onClick={() => void fetchModels()}>
-                {fetchingModels ? '正在取' : '取模型列表'}
+                {fetchingModels ? '获取中…' : '获取模型列表'}
               </button>
             )}
           </div>
@@ -463,19 +463,19 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
 
       <label className="check">
         <input type="checkbox" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} />
-        保存后就用它{llm ? '翻译和问答' : '翻译'}
+        保存后设为默认{llm ? '翻译与问答' : '翻译'}服务
       </label>
 
       <details className="fold">
         <summary>
           <Icon name="next" size="sm" />
           <span>更多选项</span>
-          {!isDesktop && cfg.useProxy && <small>走代理</small>}
+          {!isDesktop && cfg.useProxy && <small>经代理</small>}
         </summary>
         {isPreset && ownUrl && urlField}
         {llm && (
           <label className="field">
-            <span>随机程度（temperature）：{cfg.temperature ?? '默认 0.2'}</span>
+            <span>温度（Temperature）：{cfg.temperature ?? '默认 0.2'}</span>
             <input type="range" min={0} max={1.5} step={0.1} value={cfg.temperature ?? 0.2} onChange={(e) => patch({ temperature: Number(e.target.value) })} />
           </label>
         )}
@@ -484,7 +484,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
             <label className="check switch">
               <input type="checkbox" checked={!!cfg.useProxy} onChange={(e) => patch({ useProxy: e.target.checked })} />
               通过代理请求
-              <span className="hint">只有网页直连报 CORS 或 Failed to fetch 时才需要，比如学校接口、DeepL、百度。</span>
+              <span className="hint">仅在网页直连出现 CORS 或网络跨域错误时启用（如学校接口、DeepL、百度等）。</span>
             </label>
             {cfg.useProxy && <ProxyFields hint={proxyWizard?.detectedUrl} />}
           </>
@@ -504,10 +504,10 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
           <div className="stack">
             <p>
               {proxyWizard.reason === 'token'
-                ? '找到了代理，还差一个令牌。登录云同步会自动填好，也可以在这里直接填。'
+                ? '已检测到代理服务，但缺少令牌。登录云同步可自动填充，也可在此手动填写。'
                 : proxyWizard.reason === 'host'
-                  ? `代理 ${proxyWizard.detectedUrl || proxyUrl} 没有放行 ${proxyWizard.host || '这个域名'}。在代理那边把 ALLOWED_HOSTS 设成 * 或者加上它，再试一次。`
-                  : '这个接口不让网页直接调用，又没有找到正在运行的代理。填一个代理地址，登录云同步，或者在本机运行下面这一行。'}
+                  ? `代理 ${proxyWizard.detectedUrl || proxyUrl} 未放行 ${proxyWizard.host || '该域名'}。请将代理环境变量 ALLOWED_HOSTS 设为 * 或加入该域名后重试。`
+                  : '该接口不支持浏览器直接跨域调用，且未检测到运行中的代理。请填写代理地址、登录云同步，或在本地启动代理服务：'}
             </p>
             <ProxyFields hint={proxyWizard.detectedUrl} onEnter={() => void applyWizardAndRetry()} />
             {wizardNote && <p className="err-text">{wizardNote}</p>}
@@ -521,7 +521,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
             )}
             <div className="line wrap">
               <button type="button" className="btn sm primary" disabled={wizardBusy} onClick={() => void applyWizardAndRetry()}>
-                {wizardBusy ? '正在试' : '用这个代理再试'}
+                {wizardBusy ? '重试中…' : '使用该代理重试'}
               </button>
               {!syncLoggedIn && (
                 <button type="button" className="btn sm" onClick={() => onOpenSection('sync')}>
@@ -529,14 +529,14 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
                 </button>
               )}
               <button type="button" className="btn quiet sm" onClick={() => setProxyWizard(null)}>
-                先不管
+                暂不处理
               </button>
             </div>
             <p className="hint">
               <a href="https://github.com/royhang/PaperBridge/releases/latest" target="_blank" rel="noreferrer">
                 桌面客户端
               </a>
-              自带代理，不用管这些。
+              已内置代理服务，无需额外配置。
             </p>
           </div>
         </div>
@@ -550,7 +550,7 @@ export function ProviderEditor({ detectedProxy, onDone, onOpenSection }: { detec
           直接保存
         </button>
         <button type="button" className="btn" disabled={test.state === 'running'} onClick={() => void runTest(undefined, false)}>
-          只测试
+          仅测试
         </button>
         <button type="button" className="btn quiet" onClick={onDone}>
           取消

@@ -42,7 +42,7 @@ export function NotesPanel() {
         {notes && !shown.length && (
           <div className="empty">
             <Icon name="highlight" size="lg" />
-            <p>{notes.length ? '没有这个颜色的笔记' : '选中论文里的一句话，点一种颜色，就划了线，也能在这里写想法。'}</p>
+            <p>{notes.length ? '该颜色下暂无笔记' : '阅读时选中正文并选择高亮颜色，即可在此处记录并添加批注。'}</p>
           </div>
         )}
         {shown.map((n) => (
@@ -86,7 +86,7 @@ function NoteItem({ note }: { note: NoteRecord }) {
 
   return (
     <article className="note" data-c={note.color}>
-      <button type="button" className="quote" title="回到论文上的这一处" onClick={() => void jump()}>
+      <button type="button" className="quote" title="定位至文献原文处" onClick={() => void jump()}>
         {note.quote}
       </button>
       {note.translation && <p className="note-tr">{note.translation}</p>}

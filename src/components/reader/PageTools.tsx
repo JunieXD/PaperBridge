@@ -64,15 +64,15 @@ export function ZoomBox({ side = 'bottom' }: { side?: 'bottom' | 'right' }) {
   const ref = useRef<HTMLButtonElement>(null);
   return (
     <ZoomSteps>
-      <button ref={ref} type="button" className="tool zoom-v num" aria-label={`缩放，现在是 ${Math.round(scale * 100)}%`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button ref={ref} type="button" className="tool zoom-v num" aria-label={`当前缩放 ${Math.round(scale * 100)}%`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         {Math.round(scale * 100)}%
       </button>
       <Menu open={open} onClose={() => setOpen(false)} anchor={ref} side={side} label="缩放">
         <MenuItem checked={fit === 'auto'} onSelect={() => setFit('auto')}>
-          跟着窗口走
+          自适应窗口
         </MenuItem>
         <MenuItem checked={fit === 'width'} onSelect={() => setFit('width')}>
-          撑满宽度
+          适应宽度
         </MenuItem>
         <MenuLine />
         {STEPS.map((v) => (

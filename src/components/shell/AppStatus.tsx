@@ -44,7 +44,7 @@ function ExportStatus() {
   return job.status === 'error' ? (
     <Pill tone="err" icon="download" label="导出失败" tip={`「${job.title}」导出失败：${job.error}\n右键不再显示`} onClick={open} onContextMenu={hide} />
   ) : (
-    <Pill tone="on" icon="download" label={job.autoDownload ? '已下载' : 'PDF 好了'} tip={`「${job.fileName}」${job.autoDownload ? '已经下载' : '已经生成，点开预览或下载'}\n右键不再显示`} onClick={open} onContextMenu={hide} />
+    <Pill tone="on" icon="download" label={job.autoDownload ? '已下载' : '导出完成'} tip={`「${job.fileName}」${job.autoDownload ? '已下载' : '已生成，点击预览或下载'}\n右键隐藏`} onClick={open} onContextMenu={hide} />
   );
 }
 
@@ -59,7 +59,7 @@ export function AppStatus({ quiet = false }: { quiet?: boolean }) {
   }, []);
   return (
     <>
-      {webUpdate && <Pill tone="on" icon="refresh" label="有新版" tip="点一下刷新，换到最新版" onClick={() => void applyWebUpdate()} />}
+      {webUpdate && <Pill tone="on" icon="refresh" label="发现新版" tip="点击刷新以启用最新版本" onClick={() => void applyWebUpdate()} />}
       {update && (
         <a className="tool status" data-tone="on" href={update.url} target="_blank" rel="noreferrer" data-tip="打开下载页面">
           <Icon name="download" />

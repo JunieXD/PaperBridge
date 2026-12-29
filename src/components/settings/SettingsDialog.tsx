@@ -59,7 +59,7 @@ export function SettingsDialog({ open, section: wanted, onClose }: { open: boole
           <button key={s.id} type="button" className="row" aria-current={section === s.id || undefined} onClick={() => setSection(s.id)}>
             <Icon name={s.icon} on={section === s.id} />
             <span className="row-t">{s.label}</span>
-            {unsaved[s.id] && <i className="dot" title="有填了一半的内容" />}
+            {unsaved[s.id] && <i className="dot" title="存在未保存的草稿" />}
           </button>
         ))}
       </nav>

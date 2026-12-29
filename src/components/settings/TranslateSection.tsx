@@ -6,12 +6,12 @@ export function TranslateSection() {
   return (
     <>
       <section className="form">
-        <h3>用哪个服务</h3>
+        <h3>默认服务</h3>
         <div className="cols">
           <label className="field">
             <span>翻译</span>
             <select className="select" value={s.translateProviderId ?? ''} onChange={(e) => s.set({ translateProviderId: e.target.value || null })}>
-              <option value="">还没选</option>
+              <option value="">未选择</option>
               {s.providers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -20,9 +20,9 @@ export function TranslateSection() {
             </select>
           </label>
           <label className="field">
-            <span>解释和问答</span>
+            <span>解释与问答</span>
             <select className="select" value={s.chatProviderId ?? ''} onChange={(e) => s.set({ chatProviderId: e.target.value || null })}>
-              <option value="">还没选</option>
+              <option value="">未选择</option>
               {s.providers
                 .filter((p) => isLLM(p.kind))
                 .map((p) => (
@@ -38,57 +38,57 @@ export function TranslateSection() {
       <section className="form">
         <h3>翻译</h3>
         <label className="field">
-          <span>选中文字以后</span>
+          <span>划词操作</span>
           <select className="select" value={s.selectionAction} onChange={(e) => s.set({ selectionAction: e.target.value as typeof s.selectionAction })}>
-            <option value="popup">浮出工具条</option>
-            <option value="auto-translate">马上翻译，同时浮出工具条</option>
-            <option value="none">什么都不做</option>
+            <option value="popup">显示浮动工具栏</option>
+            <option value="auto-translate">自动翻译并显示工具栏</option>
+            <option value="none">无操作</option>
           </select>
         </label>
         <div className="cols">
           <label className="field">
-            <span>全文翻译时，同时发几个请求：{s.concurrency}</span>
+            <span>全文翻译并发请求数：{s.concurrency}</span>
             <input type="range" min={1} max={3} value={Math.min(3, s.concurrency)} onChange={(e) => s.set({ concurrency: Number(e.target.value) })} />
-            <span className="hint">最多 3 个，再多容易被接口限流。</span>
+            <span className="hint">上限为 3，过高易触发接口限流。</span>
           </label>
           <label className="field">
-            <span>一个请求里放几段：{s.batchSize}</span>
+            <span>单次请求合并段落数：{s.batchSize}</span>
             <input type="range" min={1} max={20} value={s.batchSize} onChange={(e) => s.set({ batchSize: Number(e.target.value) })} />
-            <span className="hint">放得多省 token，小模型建议 1 到 4 段。</span>
+            <span className="hint">合并越多越节省 Token，小参数模型建议设为 1–4 段。</span>
           </label>
         </div>
         <label className="check switch">
           <input type="checkbox" checked={s.autoTerms !== false} onChange={(e) => s.set({ autoTerms: e.target.checked })} />
-          翻译全文前先定好术语
-          <span className="hint">大模型先读前两页，列出这篇论文的术语，全文译名就一致了。可以在“术语”里改。</span>
+          全文翻译前自动提取术语
+          <span className="hint">先由大模型通读前两页提取核心术语，保持全文译名一致，后续可在「术语」面板调整。</span>
         </label>
       </section>
 
       <section className="form">
         <h3>问答</h3>
         <label className="field">
-          <span>怎么回答</span>
+          <span>问答模式</span>
           <select className="select" value={s.chatMode ?? 'extended'} onChange={(e) => s.set({ chatMode: e.target.value as typeof s.chatMode })}>
-            <option value="extended">先依据原文，原文没讲的补充背景知识</option>
-            <option value="strict">只依据原文</option>
+            <option value="extended">原文 + 领域拓展（依据原文并补充背景知识）</option>
+            <option value="strict">严格仅依据原文</option>
           </select>
         </label>
         <label className="field">
-          <span>提问时带上多少论文内容</span>
+          <span>正文上下文策略</span>
           <select className="select" value={s.chatContextMode ?? 'smart'} onChange={(e) => s.set({ chatContextMode: e.target.value as typeof s.chatContextMode })}>
-            <option value="smart">只带最相关的几页，省 token</option>
-            <option value="full">全文，太长时自动挑选</option>
-            <option value="none">不带，只看引用的段落和前面的对话</option>
+            <option value="smart">智能检索相关页面（节省 Token）</option>
+            <option value="full">附带全文（超长时自动检索）</option>
+            <option value="none">仅引用与对话上下文</option>
           </select>
-          <span className="hint">最相关的几页在本机挑：首页、当前页，加上和问题最像的页。</span>
+          <span className="hint">本地自动选取首页、当前页及与问题最相关的页面。</span>
         </label>
         <label className="field">
-          <span>对话长了，前面的问答怎么带上</span>
+          <span>长对话记忆压缩</span>
           <select className="select" value={s.chatCompactionMode} onChange={(e) => s.set({ chatCompactionMode: e.target.value as typeof s.chatCompactionMode })}>
-            <option value="instant">在本机压成要点，不另外调用模型</option>
-            <option value="llm">请模型在后台写摘要，更连贯</option>
+            <option value="instant">本地极速压缩（零额外模型调用）</option>
+            <option value="llm">智能摘要（后台调用模型提炼）</option>
           </select>
-          <span className="hint">只影响发给模型的内容，完整的对话一直都在。</span>
+          <span className="hint">仅影响发送给模型的上下文，完整对话记录始终保留。</span>
         </label>
       </section>
     </>

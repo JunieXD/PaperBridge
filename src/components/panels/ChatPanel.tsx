@@ -1006,7 +1006,7 @@ export function ChatPanel() {
     setMemoryOpen(false);
   };
   const removeChat = async () => {
-    if (!chat || !(await confirmAction({ title: '删除这段对话？', body: `「${chat.title}」删除后找不回来。`, confirm: '删除', danger: true }))) return;
+    if (!chat || !(await confirmAction({ title: '删除此对话？', body: `「${chat.title}」删除后无法恢复。`, confirm: '删除', danger: true }))) return;
     compactCtrlRef.current?.abort();
     void db.chats.delete(chat.id);
     setChatId(null);
@@ -1028,7 +1028,7 @@ export function ChatPanel() {
             <Icon name="back" size="sm" />
             {subDepth === 1 ? '返回主会话' : `返回第 ${subDepth - 1} 层`}
           </button>
-          <span className="hint grow clip">{subDepth === 1 ? '子会话' : `第 ${subDepth} 层子会话`}，退出就清空</span>
+          <span className="hint grow clip">{subDepth === 1 ? '临时子会话' : `第 ${subDepth} 层子会话`} · 退出自动清空</span>
           {subDepth > 1 && (
             <button type="button" className="btn quiet sm" onClick={() => leaveSubSession(0)}>
               回主会话
@@ -1181,7 +1181,7 @@ export function ChatPanel() {
                 <Icon name="chat" size="lg" />
                 <p>
                   {subSession
-                    ? `${subDepth === 1 ? '前面的对话' : '上一层的对话'}和选中的内容已经带上了，直接问就行。`
+                    ? `已带入${subDepth === 1 ? '主会话' : '上层会话'}上下文与所选内容，直接输入问题即可追问。`
                     : chatMode === 'extended'
                       ? '问这篇论文的任何问题。先依据原文回答，原文没讲的再补充背景知识。'
                       : '只依据原文回答，原文没讲的会直说。'}
@@ -1249,7 +1249,7 @@ export function ChatPanel() {
                   <button type="button" className="shot" aria-label="放大截图" onClick={() => setPreviewImg(img)}>
                     <img src={imageDataUrl(img)} alt={`要发送的第 ${idx + 1} 张截图`} decoding="async" />
                   </button>
-                  <button type="button" className="shot-x" aria-label="去掉这张截图" onClick={() => setPendingImages((prev) => prev.filter((_, k) => k !== idx))}>
+                  <button type="button" className="shot-x" aria-label="移除截图" onClick={() => setPendingImages((prev) => prev.filter((_, k) => k !== idx))}>
                     <Icon name="close" size="sm" />
                   </button>
                 </div>
@@ -1294,7 +1294,7 @@ export function ChatPanel() {
           </TapButton>
           <TapButton
             className="tool"
-            data-tip={subDepth < MAX_SUB_SESSION_DEPTH ? '另开一段临时对话追问，退出就清空' : '已达 100 层上限，无法再增加新的子会话'}
+            data-tip={subDepth < MAX_SUB_SESSION_DEPTH ? '开启临时子会话深入追问（退出后自动清空）' : '已达 100 层上限，无法再增加新的子会话'}
             disabled={busy || subDepth >= MAX_SUB_SESSION_DEPTH}
             onTap={() => enterSubSession(chatSel.text, chatSel.turn)}
           >

@@ -46,7 +46,7 @@ function SortMenu() {
         ))}
         <MenuLine />
         <MenuItem icon="sort" onSelect={() => setSort(sort)}>
-          倒过来排
+          切换升降序
         </MenuItem>
       </Menu>
     </>
@@ -179,9 +179,9 @@ export function LibraryPage() {
     setBusy('正在准备 PDF');
     try {
       const { count, skipped } = await exportDocsPdfBatch(targets, setBusy);
-      toast(`${count > 1 ? `${count} 篇打成一个包，开始下载了` : '开始下载了'}${skipped ? `，${skipped} 篇没有 PDF，跳过了` : ''}`, 'download');
+      toast(`${count > 1 ? `已打包 ${count} 篇并开始下载` : '已开始下载'}${skipped ? `（跳过 ${skipped} 篇无 PDF）` : ''}`, 'download');
     } catch (e) {
-      toast(`没下载成：${e instanceof Error ? e.message : String(e)}`, 'err');
+      toast(`下载失败：${e instanceof Error ? e.message : String(e)}`, 'err');
     } finally {
       setBusy('');
     }
@@ -212,29 +212,29 @@ export function LibraryPage() {
           lastExistingTitle = res.title;
         }
       } catch (e) {
-        toast(`${pdfs[i].name} 没导入成：${(e as Error).message}`, 'err');
+        toast(`${pdfs[i].name} 导入失败：${(e as Error).message}`, 'err');
       }
     }
     setBusy('');
     if (lastId) useLibrary.getState().select(lastId);
     if (added === 0 && linked === 1 && alreadyHere === 0) {
-      toast(`文库里已经有「${lastLinkedTitle}」，也放进这个分类了`);
+      toast(`「${lastLinkedTitle}」已在文库中，已关联至当前分类`);
     } else if (added === 0 && linked > 0 && alreadyHere === 0) {
-      toast(`${linked} 篇文库里已经有，也放进这个分类了`);
+      toast(`${linked} 篇已在文库中，已关联至当前分类`);
     } else if (added === 0 && linked === 0 && alreadyHere > 0) {
-      toast(`${alreadyHere === 1 ? `「${lastExistingTitle}」` : `${alreadyHere} 篇`}本来就在${cid ? '这个分类' : '文库'}里`);
+      toast(`${alreadyHere === 1 ? `「${lastExistingTitle}」` : `${alreadyHere} 篇`}${cid ? '已在当前分类中' : '已在文库中'}`);
     } else if (added > 0) {
-      toast([`导入了 ${added} 篇`, linked > 0 && `${linked} 篇本来就有，也放进这个分类了`, alreadyHere > 0 && `${alreadyHere} 篇本来就在这里`].filter(Boolean).join('，'));
+      toast([`已导入 ${added} 篇`, linked > 0 && `${linked} 篇已在库中并关联至当前分类`, alreadyHere > 0 && `${alreadyHere} 篇已存在`].filter(Boolean).join('，'));
     }
   };
 
   const importFolderScan = async (scanPromise: Promise<FolderScanResult>, explicitParentId?: string | null) => {
-    setBusy('正在找文件夹里的 PDF');
+    setBusy('正在扫描文件夹中的 PDF…');
     try {
       const scan = await scanPromise;
       if (!scan.items.length) {
         setBusy('');
-        if (scan.ignoredCount > 0) toast(`里面没有 PDF，${scan.ignoredCount} 个别的文件跳过了`, 'info');
+        if (scan.ignoredCount > 0) toast(`未找到 PDF 文件（已跳过 ${scan.ignoredCount} 个非 PDF 文件）`, 'info');
         return;
       }
       // Folder drops/uploads default to top-level (sibling with existing folders) unless a target parent
@@ -260,12 +260,12 @@ export function LibraryPage() {
       setBusy('');
       toast(
         [
-          (summary.added > 0 || (!summary.linked && !summary.alreadyHere)) && `导入了 ${summary.added} 篇`,
-          summary.collectionsCreated > 0 && `新建了 ${summary.collectionsCreated} 个分类`,
-          summary.linked > 0 && `${summary.linked} 篇本来就有，也放进对应的分类了`,
-          summary.alreadyHere > 0 && `${summary.alreadyHere} 篇本来就在这里`,
-          summary.ignored > 0 && `${summary.ignored} 个不是 PDF，跳过了`,
-          summary.failed > 0 && `${summary.failed} 篇没导入成`,
+          (summary.added > 0 || (!summary.linked && !summary.alreadyHere)) && `已导入 ${summary.added} 篇`,
+          summary.collectionsCreated > 0 && `新建 ${summary.collectionsCreated} 个分类`,
+          summary.linked > 0 && `${summary.linked} 篇已关联至对应分类`,
+          summary.alreadyHere > 0 && `${summary.alreadyHere} 篇已存在`,
+          summary.ignored > 0 && `已跳过 ${summary.ignored} 个非 PDF 文件`,
+          summary.failed > 0 && `${summary.failed} 篇导入失败`,
         ]
           .filter(Boolean)
           .join('，'),
@@ -273,7 +273,7 @@ export function LibraryPage() {
       );
     } catch (e) {
       setBusy('');
-      toast(`文件夹没导入成：${(e as Error).message}`, 'err');
+      toast(`文件夹导入失败：${(e as Error).message}`, 'err');
     }
   };
 
@@ -299,8 +299,8 @@ export function LibraryPage() {
   const viewName = {
     all: '全部论文',
     recent: '最近读过',
-    unfiled: '还没分类',
-    duplicates: '可能重复',
+    unfiled: '未分类',
+    duplicates: '重复条目',
     trash: '回收站',
     tag: lib.view.id ?? '',
     collection: colNames.get(lib.view.id ?? '') ?? '分类',
@@ -319,9 +319,9 @@ export function LibraryPage() {
         <>
           <Icon name="upload" size="lg" />
           <p>
-            {touch ? '选几个 PDF，或者一整个文件夹，放进文库。' : '把 PDF 或者整个文件夹拖进来。'}
+            {touch ? '选择 PDF 文件或整个文件夹导入文库。' : '拖拽 PDF 文件或文件夹到此处导入。'}
             <br />
-            文件夹里的子文件夹会变成分类。
+            子文件夹将自动映射为分类目录。
           </p>
           <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
             添加论文
@@ -346,9 +346,9 @@ export function LibraryPage() {
           </button>
         </>
       ) : lib.view.kind === 'unfiled' ? (
-        <p>论文都分好类了</p>
+        <p>所有文献均已分类</p>
       ) : (
-        <p>{touch ? '这里还没有论文。在论文的菜单里选“放进分类”，就放进来了。' : '这里还没有论文。把它们拖到左边的分类上，就放进来了。'}</p>
+        <p>{touch ? '当前分类暂无文献。可在文献菜单中选择「添加到分类」。' : '当前分类暂无文献。可将文献拖拽至左侧分类中。'}</p>
       )}
     </div>
   );
@@ -461,25 +461,25 @@ export function LibraryPage() {
         {!hasProvider && (
           <div className="note-box libnote">
             <Icon name="translate" />
-            <div>翻译和问答要用到 API，还没有添加。Key 只存在本机。</div>
+            <div>尚未配置翻译与问答 API，请先添加服务（API Key 仅保存在本机）。</div>
             <button type="button" className="btn sm" onClick={() => openSettings('providers')}>
-              去添加
+              前往添加
             </button>
           </div>
         )}
         {isTrash && trashedDocs.length > 0 && (
           <div className="note-box libnote">
             <Icon name="trash" />
-            <div>这里的论文随时能放回去。清空以后，PDF、笔记和翻译缓存才真的删掉。</div>
-            <button type="button" className="btn sm" onClick={() => void restoreDocs(trashedDocs.map((d) => d.id)).then(() => toast('都放回文库了'))}>
-              全部放回
+            <div>回收站内的文献可随时还原；清空后将永久删除 PDF、笔记与翻译缓存。</div>
+            <button type="button" className="btn sm" onClick={() => void restoreDocs(trashedDocs.map((d) => d.id)).then(() => toast('已全部还原至文库'))}>
+              全部还原
             </button>
             <button
               type="button"
               className="btn sm danger"
               onClick={async () => {
                 const ids = trashedDocs.map((d) => d.id);
-                if (!(await confirmAction({ title: '清空回收站？', body: `${ids.length} 篇论文，连同笔记和翻译缓存一起删，找不回来。`, confirm: '清空', danger: true }))) return;
+                if (!(await confirmAction({ title: '清空回收站？', body: `将永久删除 ${ids.length} 篇文献及其笔记与翻译缓存，此操作不可恢复。`, confirm: '清空', danger: true }))) return;
                 await deleteTrashed(ids);
                 lib.select(null);
                 lib.setChecked([]);
@@ -492,7 +492,7 @@ export function LibraryPage() {
         {lib.view.kind === 'duplicates' && dupGroupIndex.size > 0 && (
           <div className="note-box libnote">
             <Icon name="copy" />
-            <div>DOI、arXiv 编号或者标题一样的排在一起。多出来的，右键移到回收站。</div>
+            <div>DOI、arXiv 编号或标题相同的条目已归组显示，冗余项可右键移至回收站。</div>
           </div>
         )}
         {(busy || indexing) && (

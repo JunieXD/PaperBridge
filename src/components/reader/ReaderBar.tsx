@@ -88,7 +88,7 @@ function TranslateButton() {
   }
   return (
     <div className="bar-job" role="group" aria-label="全文翻译">
-      <button type="button" className="tool" data-tip={paused ? '继续翻译' : '暂停，译好的都留着'} aria-label={paused ? '继续翻译' : '暂停翻译'} onClick={() => (paused ? resumeFullText() : pauseFullText())}>
+      <button type="button" className="tool" data-tip={paused ? '继续翻译' : '暂停翻译（已译内容保留）'} aria-label={paused ? '继续翻译' : '暂停翻译'} onClick={() => (paused ? resumeFullText() : pauseFullText())}>
         <Icon name={paused ? 'play' : 'pause'} size="sm" />
         <span className="num">
           {done} / {total}
@@ -166,13 +166,13 @@ function MoreMenu({ open, onClose, anchor }: { open: boolean; onClose: () => voi
         </ZoomSteps>
       </div>
       <MenuItem checked={fit === 'auto'} onSelect={() => r.setFit('auto')}>
-        缩放跟着窗口走
+        自适应窗口
       </MenuItem>
       <MenuItem checked={fit === 'width'} onSelect={() => r.setFit('width')}>
-        撑满宽度
+        适应宽度
       </MenuItem>
       <MenuItem checked={crop} onSelect={() => setLook({ crop: !crop })}>
-        裁掉页边
+        自动裁切页边距
       </MenuItem>
       <MenuLine />
       <MenuItem icon="download" note={job?.status === 'running' ? `${Math.round(job.frac * 100)}%` : undefined} disabled={!docId} onSelect={() => docId && usePdfExport.getState().openDialog(docId)}>
@@ -219,7 +219,7 @@ export function ReaderBar() {
     <header className={`readerbar${nav === 'bar' ? ' zone-top' : ''}`}>
       <Group at="start">
         {nav === 'bar' && (
-          <button type="button" className="tool bar-back" aria-label="回到文库" onClick={() => useTabs.getState().activateLibrary()}>
+          <button type="button" className="tool bar-back" aria-label="返回文库" onClick={() => useTabs.getState().activateLibrary()}>
             <Icon name="back" />
             <span>文库</span>
           </button>

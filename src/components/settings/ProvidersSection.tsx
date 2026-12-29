@@ -54,7 +54,7 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
   const handleSmartParse = (text = snippet) => {
     const parsed = parseApiSnippet(text);
     if (!parsed) {
-      setPasteError('没认出 Key、网址或者配置，检查一下贴的内容。');
+      setPasteError('未能识别 API Key、接口地址或配置内容，请检查输入。');
       return;
     }
     if (parsed.providers?.length) {
@@ -85,11 +85,11 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
   const copyConfigs = () => {
     const payload = JSON.stringify({ providers, translateProviderId: translateId, chatProviderId: chatId }, null, 2);
     void navigator.clipboard.writeText(payload);
-    toast('配置已复制，里面有 Key，贴到另一台设备的同一个地方就能用');
+    toast('配置已复制（含 API Key），可在其他设备的此处粘贴导入');
   };
 
   const remove = async (id: string, name: string) => {
-    if (await confirmAction({ title: `删除「${name}」？`, body: '保存在本机的 Key 会一起删掉。', confirm: '删除', danger: true })) removeProvider(id);
+    if (await confirmAction({ title: `删除「${name}」？`, body: '保存在本机的 API Key 将一并删除。', confirm: '删除', danger: true })) removeProvider(id);
   };
 
   return (
@@ -97,7 +97,7 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
       {providers.length > 0 && (
         <section className="form">
           <div className="line">
-            <h3 className="grow">已经添加的</h3>
+            <h3 className="grow">已添加的服务</h3>
             <button type="button" className="btn quiet sm" onClick={copyConfigs}>
               复制全部配置
             </button>
@@ -109,15 +109,15 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
                   <b className="clip">{p.name || KIND_LABEL[p.kind]}</b>
                   <p className="hint clip">
                     {p.model || KIND_LABEL[p.kind]}
-                    {p.useProxy && !desktop() ? '，走代理' : ''}
+                    {p.useProxy && !desktop() ? ' · 代理' : ''}
                   </p>
                 </div>
                 <button type="button" className="chip" aria-pressed={translateId === p.id} onClick={() => setSettings({ translateProviderId: p.id })}>
-                  {translateId === p.id ? '翻译在用' : '用来翻译'}
+                  {translateId === p.id ? '当前翻译' : '设为翻译'}
                 </button>
                 {isLLM(p.kind) && (
                   <button type="button" className="chip" aria-pressed={chatId === p.id} onClick={() => setSettings({ chatProviderId: p.id })}>
-                    {chatId === p.id ? '问答在用' : '用来问答'}
+                    {chatId === p.id ? '当前问答' : '设为问答'}
                   </button>
                 )}
                 <button type="button" className="tool" aria-label={`编辑 ${p.name}`} data-tip="编辑" onClick={() => setEditing({ cfg: { ...p }, isPreset: false, makeDefault: false })}>
@@ -134,7 +134,7 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
 
       <section className="form">
         <h3>添加服务</h3>
-        <p className="hint">选一家，填上 Key 就能用。</p>
+        <p className="hint">选择常用服务并填写 API Key 即可使用。</p>
         <div className="presets">
           {COMMON.map((label) => {
             const pr = PROVIDER_PRESETS.find((p) => p.label === label);
@@ -159,11 +159,11 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
       </section>
 
       <section className="form">
-        <h3>或者直接贴过来</h3>
+        <h3>快速粘贴导入</h3>
         <textarea
           className="textarea mono"
           rows={3}
-          aria-label="贴配置"
+          aria-label="粘贴配置"
           placeholder={'https://api.deepseek.com/v1  sk-xxxx'}
           value={snippet}
           onChange={(e) => {
@@ -171,7 +171,7 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
             setPasteError('');
           }}
         />
-        <p className="hint">网址加 Key、.env、curl 命令，或者从别的设备复制来的配置都行。</p>
+        <p className="hint">支持接口地址 + Key、.env、curl 命令或从其他设备复制的配置。</p>
         {pasteError && (
           <div className="note-box err">
             <Icon name="err" />
@@ -180,12 +180,12 @@ export function ProvidersSection({ detectedProxy, onOpenSection }: { detectedPro
         )}
         <div className="line">
           <button type="button" className="btn primary" disabled={!snippet.trim()} onClick={() => handleSmartParse()}>
-            识别
+            解析导入
           </button>
         </div>
         <p className="hint">
-          Key 只保存在本机。打开云同步时，会先在本机加密再上传。
-          {!desktop() && detectedProxy && `已经找到代理 ${detectedProxy}，新加的服务会自动走它。`}
+          API Key 仅保存在本机。开启云同步时，将先在本地加密后上传。
+          {!desktop() && detectedProxy && `已检测到可用代理 ${detectedProxy}，新增服务将自动启用。`}
         </p>
       </section>
     </>

@@ -108,7 +108,7 @@ export function TranslatePanel() {
         ) : (
           <div className="empty">
             <Icon name="translate" size="lg" />
-            <p>在论文上选中一段，点“翻译”或“解释”，结果会出现在这里。</p>
+            <p>在 PDF 中选中文本并点击「翻译」或「解释」，结果将显示在此处。</p>
           </div>
         )}
       </div>
@@ -194,7 +194,7 @@ function EntryView({ entry, folded, onRetry }: { entry: Entry; folded: boolean; 
         <button type="button" className="link" disabled={!output} onClick={copy}>
           {copied ? '已复制' : '复制'}
         </button>
-        <button type="button" className="link" disabled={status === 'running'} title="不用缓存，重新请求一次" onClick={onRetry}>
+        <button type="button" className="link" disabled={status === 'running'} title="忽略缓存重新生成" onClick={onRetry}>
           {job.mode === 'explain' ? '重新解释' : '重新翻译'}
         </button>
         {provider && <span className="clip">{provider}</span>}
@@ -218,7 +218,7 @@ export function LangBar() {
       <select className="select ghost" value={s.sourceLang} onChange={(e) => s.set({ sourceLang: e.target.value as LangCode })} aria-label="原文语言">
         {languages(LANGUAGES)}
       </select>
-      <span className="dim">译成</span>
+      <span className="dim">→</span>
       <select className="select ghost" value={s.targetLang} onChange={(e) => s.set({ targetLang: e.target.value as LangCode })} aria-label="译文语言">
         {languages(LANGUAGES.filter((l) => l.code !== 'auto'))}
       </select>
@@ -232,7 +232,7 @@ export function LangBar() {
         }}
         aria-label="翻译服务"
       >
-        {!translator && <option value="">还没选翻译服务</option>}
+        {!translator && <option value="">未选择翻译服务</option>}
         {s.providers.map((p) => (
           <option key={p.id} value={p.id}>
             {p.name}

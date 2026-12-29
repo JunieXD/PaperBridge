@@ -228,7 +228,7 @@ export const CropLayer = memo(function CropLayer({ pdf, pageIndex, layer, disabl
                 {q.label}
               </button>
             ))}
-            <button type="button" className="btn sm primary" disabled={capturing} data-tip="把截图放进问答，自己写问题" onClick={() => void sendCrop(committedRect, '', false)}>
+            <button type="button" className="btn sm primary" disabled={capturing} data-tip="将截图附带至问答输入框" onClick={() => void sendCrop(committedRect, '', false)}>
               {capturing && <span className="spin" />}
               发到问答
             </button>

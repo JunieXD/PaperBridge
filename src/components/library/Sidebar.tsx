@@ -123,15 +123,15 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
     if (name) go({ kind: 'collection', id: (await createCollection(name, parentId)).id });
   };
   const askRenameTag = async (tag: string) => {
-    const name = await askText({ title: '给标签改名', label: '名字', value: tag, confirm: '改名' });
+    const name = await askText({ title: '重命名标签', label: '名称', value: tag, confirm: '保存' });
     if (name && name !== tag) void renameTag(tag, name);
   };
   const removeCollection = async (col: Collection, withDocs: boolean) => {
     const n = counts.get(col.id) ?? 0;
     const ok = await confirmAction(
       withDocs
-        ? { title: `删除「${col.name}」和里面的论文？`, body: `${n ? `${n} 篇论文会一起移到回收站，还能拿回来。` : ''}下面的子分类也会删掉。`, confirm: '删除', danger: true }
-        : { title: `删除分类「${col.name}」？`, body: '里面的论文不会删，下面的子分类会一起删掉。', confirm: '删除' },
+        ? { title: `删除「${col.name}」及其中的文献？`, body: `${n ? `${n} 篇文献将一并移至回收站，可随时还原。` : ''}子分类也会同步删除。`, confirm: '删除', danger: true }
+        : { title: `删除分类「${col.name}」？`, body: '分类内的文献不会被删除，子分类将同步删除。', confirm: '删除' },
     );
     if (!ok) return;
     const gone = getDescendantCollectionIds(collections, col.id);
@@ -155,7 +155,7 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
       const moved = e.dataTransfer.getData(COLLECTION_TYPE);
       if (dragged && id) {
         const ids = JSON.parse(dragged) as string[];
-        void addToCollection(ids, id).then(() => toast(ids.length > 1 ? `${ids.length} 篇论文放进来了` : '放进来了'));
+        void addToCollection(ids, id).then(() => toast(ids.length > 1 ? `已将 ${ids.length} 篇文献加入分类` : '已加入分类'));
       } else if (moved && moved !== id) {
         void moveCollection(moved, id);
         if (id) setColExpanded(id, true);
@@ -184,8 +184,8 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
         </button>
         {system({ kind: 'all' }, 'library', '全部论文', docs.length, dropInto(null))}
         {system({ kind: 'recent' }, 'clock', '最近读过', docs.filter(isRecentDoc).length)}
-        {system({ kind: 'unfiled' }, 'inbox', '还没分类', docs.filter((d) => !d.collectionIds.length).length)}
-        {(duplicates > 0 || view.kind === 'duplicates') && system({ kind: 'duplicates' }, 'copy', '可能重复', duplicates)}
+        {system({ kind: 'unfiled' }, 'inbox', '未分类', docs.filter((d) => !d.collectionIds.length).length)}
+        {(duplicates > 0 || view.kind === 'duplicates') && system({ kind: 'duplicates' }, 'copy', '重复条目', duplicates)}
       </div>
 
       <div className="side-list scroll">
@@ -275,7 +275,7 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
             </div>
           );
         })}
-        {!collections.length && adding === undefined && <p className="hint side-note">按课题分一分，论文可以同时放在几个分类里。</p>}
+        {!collections.length && adding === undefined && <p className="hint side-note">可按课题建立分类，同一文献支持同时关联多个分类。</p>}
         {word && !shown.length && !shownTags.length && <p className="hint side-note">没有找到</p>}
 
         {shownTags.length > 0 && <div className="cap">标签</div>}
@@ -305,7 +305,7 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
         })}
         {!word && tags.length > TAGS_SHOWN && (
           <button type="button" className="row dim" onClick={() => setAllTags((v) => !v)}>
-            <span className="row-t">{allTags ? '少显示一些' : `还有 ${tags.length - TAGS_SHOWN} 个标签`}</span>
+            <span className="row-t">{allTags ? '收起部分标签' : `展开其余 ${tags.length - TAGS_SHOWN} 个标签`}</span>
           </button>
         )}
       </div>
@@ -324,10 +324,10 @@ export function Sidebar({ docs, trashed, duplicates, collections, onPicked, onDr
             {colMenu.col.parentId && <MenuItem onSelect={() => void moveCollection(colMenu.col.id, null)}>移到最上层</MenuItem>}
             <MenuLine />
             <MenuItem icon="trash" onSelect={() => void removeCollection(colMenu.col, false)}>
-              删除分类，留下论文
+              仅删除分类（保留文献）
             </MenuItem>
             <MenuItem icon="trash" danger onSelect={() => void removeCollection(colMenu.col, true)}>
-              连论文一起删除
+              删除分类及文献
             </MenuItem>
           </>
         )}

@@ -71,7 +71,7 @@ export function Reader({ docId, active = true }: { docId: string; active?: boole
           if (cancelled) return;
           blob = await db.blobs.get(docId);
         }
-        if (!blob) throw new Error('这一条还没有 PDF。回到文库，在右边的详情里下载或者附加一份。');
+        if (!blob) throw new Error('当前条目暂无 PDF 附件，请返回文库并在详情面板中下载或附加 PDF。');
         if (!cancelled) setLoadMsg('正在解析 PDF…');
         const bytes = await blob.blob.arrayBuffer();
         if (cancelled) return;
@@ -227,7 +227,7 @@ export function Reader({ docId, active = true }: { docId: string; active?: boole
         </div>
         <div className="line">
           <button type="button" className="btn primary" onClick={() => useTabs.getState().activateLibrary()}>
-            回到文库
+            返回文库
           </button>
           <button type="button" className="btn" onClick={() => useTabs.getState().closeTab(docId)}>
             关闭这一篇

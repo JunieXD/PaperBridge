@@ -61,9 +61,9 @@ function Login() {
       const info = await checkSyncServer(url.trim());
       setInviteRequired(info.inviteRequired);
       sync.set({ serverUrl: url.trim().replace(/\/+$/, '') });
-      setMsg({ tone: 'ok', text: `连上了。${info.allowRegister ? (info.inviteRequired ? '注册要邀请码。' : '可以直接注册。') : '这台服务器不开放注册，只能用已有的账号登录。'}` });
+      setMsg({ tone: 'ok', text: `连接成功。${info.allowRegister ? (info.inviteRequired ? '注册需要邀请码。' : '开放注册。') : '该服务器未开放注册，仅支持已有账号登录。'}` });
     } catch (e) {
-      setMsg({ tone: 'err', text: `没连上：${errorText(e)}` });
+      setMsg({ tone: 'err', text: `连接失败：${errorText(e)}` });
     } finally {
       setBusy(false);
     }
@@ -72,8 +72,8 @@ function Login() {
     if (busy || !server.trim() || !username.trim() || password.length < 6) return;
     const local = await db.docs.count();
     const clears = !merge[mode] && local > 0 && (mode === 'register' || accountKey(server, username) !== sync.lastAccountKey);
-    const after = mode === 'register' ? '注册以后本机的文库会清空，从头开始' : '登录以后本机的文库会换成这个账号云端的';
-    if (clears && !(await confirmAction({ title: `清空这台设备上的 ${local} 篇论文？`, body: `没有勾“带进这个账号”，${after}。只在本机的论文和笔记找不回来。`, confirm: mode === 'register' ? '清空并注册' : '清空并登录', danger: true }))) return;
+    const after = mode === 'register' ? '注册后将清空本机文库，从空库开始' : '登录后将替换为该账号的云端文库';
+    if (clears && !(await confirmAction({ title: `清空本机的 ${local} 篇文献？`, body: `未勾选「合并本机文献至该账号」，${after}。仅存于本机的文献与笔记将无法恢复。`, confirm: mode === 'register' ? '清空并注册' : '清空并登录', danger: true }))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -81,8 +81,8 @@ function Login() {
       else await loginAccount(server, username, password, { mergeLocal: merge.login });
       clearDraft();
       const { lastError } = useSync.getState();
-      if (lastError) toast(`登录了，不过没同步成：${lastError}`, 'warn');
-      else toast('已登录，云端的论文同步过来了');
+      if (lastError) toast(`已登录，但同步失败：${lastError}`, 'warn');
+      else toast('已登录，云端文献同步完成');
     } catch (e) {
       setMsg({ tone: 'err', text: errorText(e) });
     } finally {
@@ -108,7 +108,7 @@ function Login() {
         }}
       >
         <h3>登录</h3>
-        <p className="hint">现在没有登录，论文和笔记只存在这台设备上。登录以后，几台设备上的论文、笔记、手写和阅读进度都是同一份。</p>
+        <p className="hint">当前未登录，文献与笔记仅保存在本机。登录后可在多设备间自动同步文献、笔记、手写批注与阅读进度。</p>
         <label className="field">
           <span>服务器地址</span>
           <span className="line">
@@ -119,7 +119,7 @@ function Login() {
           </span>
         </label>
         <Seg
-          label="登录还是注册"
+          label="账号模式"
           value={mode}
           onChange={(m) => setDraft({ mode: m })}
           options={[
@@ -129,25 +129,25 @@ function Login() {
         />
         <div className="cols">
           <label className="field">
-            <span>用户名，3 到 32 位字母或数字</span>
+            <span>用户名（3–32 位字母或数字）</span>
             <input className="input" autoComplete="username" value={username} onChange={(e) => setDraft({ username: e.target.value })} />
           </label>
           <label className="field">
-            <span>密码，至少 6 位，也用来加密 Key</span>
+            <span>密码（至少 6 位，同时用于加密 API Key）</span>
             <input className="input" type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setDraft({ password: e.target.value })} />
           </label>
         </div>
         {mode === 'register' && (
           <label className="field">
-            <span>邀请码{!inviteRequired && '（服务器要求时才填）'}</span>
+            <span>邀请码{!inviteRequired && '（仅服务器要求时填写）'}</span>
             <input className="input" value={inviteCode} onChange={(e) => setDraft({ inviteCode: e.target.value })} />
           </label>
         )}
         {localCount > 0 && (
           <label className="check">
             <input type="checkbox" checked={merge[mode]} onChange={(e) => setDraft({ merge: { ...merge, [mode]: e.target.checked } })} />
-            把这台设备上的 {localCount} 篇论文带进这个账号
-            <span className="hint">{mode === 'register' ? '不勾的话，会清空本机的文库，新账号从头开始。' : '不勾的话，会清空本机的文库，只留这个账号云端的论文。'}</span>
+            将本机的 {localCount} 篇文献合并至该账号
+            <span className="hint">{mode === 'register' ? '若不勾选，将清空本机文库并以空库开始。' : '若不勾选，将清空本机文库，仅保留该账号的云端文献。'}</span>
           </label>
         )}
         {msg && (
@@ -158,7 +158,7 @@ function Login() {
         )}
         <div className="line">
           <button type="submit" className="btn primary" disabled={busy || !server.trim() || !username.trim() || password.length < 6}>
-            {busy ? '请稍等' : mode === 'register' ? '注册' : '登录'}
+            {busy ? '处理中…' : mode === 'register' ? '注册' : '登录'}
           </button>
         </div>
       </form>
@@ -192,7 +192,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
         setGuard(pending);
         return;
       }
-      if (await confirmAction({ title: `退出 @${sync.username}？`, body: '云端已经是全的。退出后会清空这台设备上的论文，重新登录就能拿回来。', confirm: '退出' })) await logoutAccount();
+      if (await confirmAction({ title: `退出 @${sync.username}？`, body: '云端数据已完整同步。退出将清空本机文献，重新登录后可恢复。', confirm: '退出' })) await logoutAccount();
     });
   const syncThenLeave = () =>
     during(async () => {
@@ -210,7 +210,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
       download(`paperbridge-backup-${new Date().toLocaleDateString('sv-SE')}.zip`, await exportLibrary(), 'application/zip');
     });
   const dropAndLeave = async () => {
-    if (!(await confirmAction({ title: '不要这些没传上去的内容了？', body: '没同步的修改和 PDF 会丢，找不回来。', confirm: '丢掉并退出', danger: true }))) return;
+    if (!(await confirmAction({ title: '放弃未同步内容并退出？', body: '未同步的修改与 PDF 附件将会丢失且无法恢复。', confirm: '放弃并退出', danger: true }))) return;
     await during(async () => {
       await logoutAccount({ force: true });
       setGuard(null);
@@ -234,8 +234,8 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
           {syncing
             ? sync.progress || '正在同步'
             : sync.lastSyncAt
-              ? `${new Date(sync.lastSyncAt).toLocaleString()} 同步过，${uploads.length ? `还有 ${uploads.length} 个 PDF 没传完` : '全部都在云端了'}`
-              : '还没同步过'}
+              ? `最近同步：${new Date(sync.lastSyncAt).toLocaleString()} · ${uploads.length ? `仍有 ${uploads.length} 个 PDF 待上传` : '已全部同步至云端'}`
+              : '尚未同步'}
         </p>
         {sync.lastError && (
           <div className="note-box err">
@@ -246,7 +246,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
         {hasProviderDraft && (
           <div className="line">
             <button type="button" className="btn" onClick={() => onOpenSection('providers')}>
-              回去接着配 API
+              返回继续配置 API
             </button>
           </div>
         )}
@@ -255,9 +255,9 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
       {uploads.length > 0 && (
         <section className="form">
           <div className="line">
-            <h3 className="grow">等着上传的 PDF</h3>
+            <h3 className="grow">待上传的 PDF</h3>
             <button type="button" className="btn sm" disabled={busy} onClick={() => void during(() => retryPendingUploads().then(() => undefined))}>
-              现在重试
+              立即重试
             </button>
           </div>
           <div className="cards">
@@ -271,7 +271,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
                 </div>
                 <small className="hint num">{(u.size / 1048576).toFixed(1)} MB</small>
                 <span className={`badge${u.status === 'failed' ? ' err' : ''}`}>
-                  {u.status === 'uploading' ? '正在传' : u.status === 'failed' ? '失败' : '排队中'}
+                  {u.status === 'uploading' ? '上传中' : u.status === 'failed' ? '失败' : '排队中'}
                 </span>
               </div>
             ))}
@@ -280,21 +280,21 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
       )}
 
       <section className="form">
-        <h3>同步什么</h3>
+        <h3>同步选项</h3>
         <label className="check switch">
           <input type="checkbox" checked={sync.autoSync} onChange={(e) => sync.set({ autoSync: e.target.checked })} />
           自动同步
-          <span className="hint">打开时、切回窗口时、改了东西以后，自己同步一次。</span>
+          <span className="hint">启动应用、切回窗口或产生变更时自动触发同步。</span>
         </label>
         <label className="check switch">
           <input type="checkbox" checked={sync.syncSettings} onChange={(e) => sync.set({ syncSettings: e.target.checked })} />
-          连 API 配置和偏好一起
+          同步 API 配置与偏好设置
           <span className="hint">
-            {hasWebCryptoSubtle() ? '先用账号密码在本机加密，服务器看不到内容。外观不同步，每台设备可以用不同的风格。' : '现在是没有加密的局域网连接，浏览器不让用加密，所以 Key 要在每台设备上单独填；论文和笔记照常同步。'}
+            {hasWebCryptoSubtle() ? '先使用账号密码在本地加密后上传，服务端无法读取明文。外观主题仅保存在本机，不随云同步。' : '当前为未加密的局域网 HTTP 连接，浏览器不支持 Web Crypto 加密，API Key 需在各设备单独填写；文献与笔记正常同步。'}
           </span>
         </label>
         <div className="field">
-          <label htmlFor="pb-prefetch">PDF 什么时候下载到这台设备</label>
+          <label htmlFor="pb-prefetch">PDF 离线下载策略</label>
           <div className="line wrap">
             <select
               id="pb-prefetch"
@@ -306,34 +306,34 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
                 if (pdfPrefetchMode !== 'ondemand') triggerPdfPrefetch({ skipDelay: true });
               }}
             >
-              <option value="ondemand">打开哪篇下哪篇，最省空间</option>
-              <option value="recent">提前下好最近的 5 篇</option>
-              <option value="all">全部提前下好</option>
+              <option value="ondemand">按需下载（打开时下载，最省空间）</option>
+              <option value="recent">预下载最近 5 篇</option>
+              <option value="all">预下载全部 PDF</option>
             </select>
             <button type="button" className="btn" onClick={() => triggerPdfPrefetch({ forceAll: true, skipDelay: true })}>
-              现在全部下载
+              立即下载全部
             </button>
           </div>
           {sync.blobProgress && <span className="hint">{sync.blobProgress}</span>}
         </div>
-        {!desktop() && proxyToken && <p className="hint">这台服务器的代理地址和令牌也填好了，配 API 时不用管代理。</p>}
+        {!desktop() && proxyToken && <p className="hint">已自动配置该服务器的跨域代理地址与令牌，配置 API 时无需另设代理。</p>}
       </section>
 
       <section className="form">
         <div className="line">
-          <h3 className="grow">在平板和手机上用</h3>
+          <h3 className="grow">移动端与平板使用</h3>
           {canInstall && (
             <button type="button" className="btn sm primary" onClick={() => void promptInstall()}>
-              装成应用
+              安装应用
             </button>
           )}
         </div>
         <p className="hint">
-          安卓：用 Chrome 或 Edge 打开 {sync.serverUrl || '你的 PaperBridge 网址'}，在菜单里选“安装应用”或“添加到主屏幕”。
+          Android：使用 Chrome 或 Edge 打开 {sync.serverUrl || '你的 PaperBridge 地址'}，在菜单中选择「安装应用」或「添加到主屏幕」。
           <br />
-          iPad：用 Safari 打开，点“分享”，再点“添加到主屏幕”。
+          iPad：使用 Safari 打开，点击「分享」→「添加到主屏幕」。
           <br />
-          登录同一个账号，论文、手写和进度就都过来了。
+          登录同一账号即可同步文献、手写批注与阅读进度。
         </p>
       </section>
 
@@ -343,7 +343,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
             <Icon name="warn" />
             <div className="stack">
               <p>
-                还有内容没传到云端，现在退出会丢：
+                存在未同步至云端的内容，直接退出将会丢失：
                 {[guard.dirtyMetaCount && `${guard.dirtyMetaCount} 条修改`, guard.pendingUploads.length && `${guard.pendingUploads.length} 个 PDF（${guard.pendingUploads.slice(0, 3).map((u) => u.title).join('、')}${guard.pendingUploads.length > 3 ? ' 等' : ''}）`]
                   .filter(Boolean)
                   .join('，')}
@@ -351,16 +351,16 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
               </p>
               <div className="line wrap">
                 <button type="button" className="btn sm primary" disabled={busy} onClick={() => void syncThenLeave()}>
-                  同步完再退出
+                  同步后退出
                 </button>
                 <button type="button" className="btn sm" disabled={busy} onClick={() => void backup()}>
-                  先备份到本机
+                  先导出本地备份
                 </button>
                 <button type="button" className="btn sm danger" disabled={busy} onClick={() => void dropAndLeave()}>
-                  丢掉并退出
+                  放弃并退出
                 </button>
                 <button type="button" className="btn quiet sm" disabled={busy} onClick={() => setGuard(null)}>
-                  不退了
+                  取消
                 </button>
               </div>
             </div>
@@ -368,7 +368,7 @@ function Account({ onOpenSection }: { onOpenSection: (s: SettingsSection) => voi
         ) : (
           <div className="line">
             <button type="button" className="btn danger" disabled={busy} onClick={() => void leave()}>
-              {busy ? '请稍等' : '退出登录'}
+              {busy ? '处理中…' : '退出登录'}
             </button>
           </div>
         )}

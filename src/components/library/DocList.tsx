@@ -77,7 +77,7 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
   const marks: ReactNode = (
     <>
       {isOpen && (
-        <span className="item-open" title="已经打开">
+        <span className="item-open" title="已在标签页打开">
           <Icon name="book" size="sm" />
         </span>
       )}
@@ -116,7 +116,7 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
     <button
       type="button"
       className="tool sm star"
-      aria-label={d.starred ? '去掉星标' : '加星标'}
+      aria-label={d.starred ? '取消星标' : '添加星标'}
       aria-pressed={d.starred}
       onClick={(e) => {
         e.stopPropagation();
@@ -205,7 +205,7 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
           <i style={{ width: `${Math.round(progress.ratio * 100)}%` }} />
         </span>
       </span>
-      <span className="item-time clip" title={d.lastOpenedAt ? `最近打开：${formatFullDateTime(d.lastOpenedAt)}` : '还没打开过'}>
+      <span className="item-time clip" title={d.lastOpenedAt ? `最近打开：${formatFullDateTime(d.lastOpenedAt)}` : '尚未打开'}>
         {d.lastOpenedAt ? formatShortTime(d.lastOpenedAt) : ''}
       </span>
       <button

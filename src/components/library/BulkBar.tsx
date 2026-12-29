@@ -31,8 +31,8 @@ export function BulkBar({ docs, collections, isTrash, busy, onDownload }: { docs
   const close = () => setMenu(null);
 
   const tag = async () => {
-    const text = await askText({ title: `给 ${ids.length} 篇论文加标签`, label: '标签，几个标签用逗号分开', confirm: '加上' });
-    if (text) void addTags(ids, text.split(/[,，]/)).then(() => toast('标签加上了'));
+    const text = await askText({ title: `为 ${ids.length} 篇文献添加标签`, label: '标签（多个用逗号分隔）', confirm: '添加' });
+    if (text) void addTags(ids, text.split(/[,，]/)).then(() => toast('标签已添加'));
   };
   const cite = (style: 'gbt7714' | 'apa') => {
     void navigator.clipboard.writeText(picked.map((d, i) => (style === 'gbt7714' ? `[${i + 1}] ` : '') + formatCitation(d.meta, style)).join('\n'));
@@ -42,22 +42,22 @@ export function BulkBar({ docs, collections, isTrash, busy, onDownload }: { docs
     for (const id of ids) useTabs.getState().closeTab(id);
     await trashDocs(ids);
     setChecked([]);
-    toast(`${ids.length} 篇移到回收站了`, 'trash');
+    toast(`已将 ${ids.length} 篇移至回收站`, 'trash');
   };
   const destroy = async () => {
-    if (!(await confirmAction({ title: `彻底删除 ${ids.length} 篇论文？`, body: 'PDF、笔记和翻译缓存一起删，找不回来。', confirm: '彻底删除', danger: true }))) return;
+    if (!(await confirmAction({ title: `彻底删除 ${ids.length} 篇文献？`, body: '将永久删除 PDF、笔记与翻译缓存，此操作不可恢复。', confirm: '彻底删除', danger: true }))) return;
     await deleteTrashed(ids);
     setChecked([]);
   };
 
   return (
     <div className="bulkbar" role="toolbar" aria-label="选中的论文" data-state={state}>
-      <b className="num">选了 {count} 篇</b>
+      <b className="num">已选 {count} 篇</b>
       <i className="vr" />
       {isTrash ? (
         <>
-          <button type="button" className="tool" onClick={() => void restoreDocs(ids).then(() => (setChecked([]), toast('放回文库了')))}>
-            放回文库
+          <button type="button" className="tool" onClick={() => void restoreDocs(ids).then(() => (setChecked([]), toast('已还原至文库')))}>
+            还原至文库
           </button>
           <button type="button" className="tool" onClick={() => void destroy()}>
             彻底删除
@@ -69,9 +69,9 @@ export function BulkBar({ docs, collections, isTrash, busy, onDownload }: { docs
             打开
           </button>
           <button ref={colRef} type="button" className="tool" aria-haspopup="menu" aria-expanded={menu === 'collection'} onClick={() => setMenu(menu === 'collection' ? null : 'collection')}>
-            放进分类
+            添加到分类
           </button>
-          <Menu open={menu === 'collection'} onClose={close} anchor={colRef} label="放进分类">
+          <Menu open={menu === 'collection'} onClose={close} anchor={colRef} label="添加到分类">
             <CollectionItems ids={ids} collections={collections} onDone={close} />
           </Menu>
           <button type="button" className="tool" onClick={() => void tag()}>
@@ -81,11 +81,11 @@ export function BulkBar({ docs, collections, isTrash, busy, onDownload }: { docs
             <Icon name="more" />
           </button>
           <Menu open={menu === 'more'} onClose={close} anchor={moreRef} align="end" label="更多">
-            <MenuItem onSelect={() => setChecked(picked.length === docs.length ? [] : docs.map((d) => d.id))}>{picked.length === docs.length ? '全不选' : `全选这里的 ${docs.length} 篇`}</MenuItem>
+            <MenuItem onSelect={() => setChecked(picked.length === docs.length ? [] : docs.map((d) => d.id))}>{picked.length === docs.length ? '取消全选' : `全选当前 ${docs.length} 篇`}</MenuItem>
             <MenuLine />
             {(['unread', 'reading', 'done'] as ReadStatus[]).map((s) => (
               <MenuItem key={s} onSelect={() => void setStatus(ids, s)}>
-                标成“{STATUS_LABEL[s]}”
+                标记为「{STATUS_LABEL[s]}」
               </MenuItem>
             ))}
             <MenuLine />
@@ -103,15 +103,15 @@ export function BulkBar({ docs, collections, isTrash, busy, onDownload }: { docs
             </MenuItem>
             <MenuLine />
             {view.kind === 'collection' && view.id && (
-              <MenuItem onSelect={() => void removeFromCollection(ids, view.id!).then(() => toast('从这个分类里拿出来了'))}>从这个分类里拿出来</MenuItem>
+              <MenuItem onSelect={() => void removeFromCollection(ids, view.id!).then(() => toast('已从当前分类移除'))}>从当前分类移除</MenuItem>
             )}
             <MenuItem icon="trash" danger onSelect={() => void trash()}>
-              移到回收站
+              移至回收站
             </MenuItem>
           </Menu>
         </>
       )}
-      <button type="button" className="tool" aria-label="不选了" data-tip="不选了" onClick={() => setChecked([])}>
+      <button type="button" className="tool" aria-label="取消选择" data-tip="取消选择" onClick={() => setChecked([])}>
         <Icon name="close" />
       </button>
     </div>

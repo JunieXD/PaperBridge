@@ -329,10 +329,10 @@ function Waiting({ index }: { index: number }) {
   if (st?.status === 'error') {
     return (
       <div className="page-wait">
-        <p>{st.msg ?? '这一页没翻译成功'}</p>
+        <p>{st.msg ?? '本页翻译失败'}</p>
         {!running && (
           <button type="button" className="btn sm" onClick={() => void runFullText({ from: index, to: index })}>
-            重试这一页
+            重试本页
           </button>
         )}
       </div>
@@ -352,18 +352,18 @@ function Waiting({ index }: { index: number }) {
     return (
       <div className="page-wait">
         <span className="spin" />
-        <p>{st?.status === 'running' ? (st.msg ?? `正在翻译，${count || '马上开始'}`) : ['排队中', count].filter(Boolean).join('，')}</p>
+        <p>{st?.status === 'running' ? (st.msg ?? `正在翻译，${count || '准备中'}`) : ['排队中', count].filter(Boolean).join('，')}</p>
       </div>
     );
   }
   return (
     <div className="page-wait">
-      <p>这一页还没有译文</p>
+      <p>本页暂无译文</p>
       <button type="button" className="btn sm primary" onClick={() => void runFullText()}>
         翻译全文
       </button>
       <button type="button" className="link small" onClick={() => void runFullText({ from: index, to: index })}>
-        只译这一页
+        仅翻译本页
       </button>
     </div>
   );

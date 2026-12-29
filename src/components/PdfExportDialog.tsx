@@ -169,7 +169,7 @@ export function PdfExportDialog({ open, docId, onClose }: { open: boolean; docId
             [
               ['mono', '只有译文', '每页都是译文'],
               ['side', '左右对照', '原文和译文拼在一页'],
-              ['dual', '一页隔一页', '原文页后面跟着译文页'],
+              ['dual', '双语交替', '每页原文后紧跟对应译文页'],
             ] as const
           ).map(([k, name, note]) => (
             <button key={k} type="button" role="radio" aria-checked={mode === k} className="pick" data-kind={k} onClick={() => setMode(k)}>
@@ -220,7 +220,7 @@ export function PdfExportDialog({ open, docId, onClose }: { open: boolean; docId
             </span>
           </label>
         </div>
-        {mode === 'mono' && range !== 'all' && <p className="hint">这个范围以外的页，留着原文。</p>}
+        {mode === 'mono' && range !== 'all' && <p className="hint">范围外的页面将保留原文。</p>}
       </fieldset>
 
       <fieldset className="form" disabled={running}>
@@ -253,9 +253,9 @@ export function PdfExportDialog({ open, docId, onClose }: { open: boolean; docId
           <Icon name="ok" />
           <div>
             生成好了，译了 {result.stats.pages} 页，{(result.blob.size / 1048576).toFixed(1)} MB。
-            {result.stats.overflow > 0 && `有 ${result.stats.overflow} 段译文太长放不下，留着原文。`}
-            {result.stats.skippedPages.length > 0 && `第 ${result.stats.skippedPages.map((p) => p + 1).join('、')} 页是横过来的，没动。`}
-            {job.autoDownload && '已经开始下载，没反应的话点下面的按钮。'}
+            {result.stats.overflow > 0 && `有 ${result.stats.overflow} 段译文排版溢出，已保留原文。`}
+            {result.stats.skippedPages.length > 0 && `第 ${result.stats.skippedPages.map((p) => p + 1).join('、')} 页为横向页面，已保留原文。`}
+            {job.autoDownload && '已开始下载，若未自动弹出请点击下方按钮。'}
             <div className="line">
               <button type="button" className="btn sm primary" onClick={() => download(job.fileName, result.blob, 'application/pdf')}>
                 下载

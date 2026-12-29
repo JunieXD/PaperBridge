@@ -108,7 +108,7 @@ export function NotesOverview() {
           <div className="libbar-row">
             <ColorFilter value={color} onChange={setColor} />
             <button type="button" className="chip" aria-pressed={onlyCommented} onClick={() => setOnlyCommented((v) => !v)}>
-              写了想法的
+              含批注
             </button>
           </div>
         </div>
@@ -116,7 +116,7 @@ export function NotesOverview() {
           {notes && !one.length && (
             <div className="empty">
               <Icon name="highlight" size="lg" />
-              <p>{notes.length ? '没有符合条件的笔记' : '还没有笔记。读的时候选中一句话，点一种颜色，就会记到这里。'}</p>
+              <p>{notes.length ? '没有符合条件的笔记' : '暂无笔记。阅读时选中文本并选择高亮颜色即可记录。'}</p>
             </div>
           )}
           {one.map((g) => {
@@ -133,7 +133,7 @@ export function NotesOverview() {
                 </header>
                 {g.list.map((n) => (
                   <article key={n.id} className="note" data-c={n.color}>
-                    <button type="button" className="quote" title="打开论文，跳到这里" onClick={() => go(n.pageIndex + 1)}>
+                    <button type="button" className="quote" title="打开文献并定位至此处" onClick={() => go(n.pageIndex + 1)}>
                       {n.quote}
                     </button>
                     {n.translation && <p className="note-tr">{n.translation}</p>}

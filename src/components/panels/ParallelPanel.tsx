@@ -60,7 +60,7 @@ export function ParallelPanel() {
 
   const exportAs = async (mode: 'bilingual' | 'translation') => {
     const missing = await exportBilingual(pdf, docId, title, mode);
-    toast(missing ? `已导出，还有 ${missing} 段没译，留着原文` : '已导出');
+    toast(missing ? `已导出（${missing} 段未译，已保留原文）` : '已导出');
   };
   const again = async () => {
     setBusy(true);
@@ -87,7 +87,7 @@ export function ParallelPanel() {
           </>
         ) : (
           <button type="button" className={`btn sm${done && done === total ? '' : ' primary'}`} onClick={() => void runFullText()}>
-            {done && done < total ? '接着翻译' : '翻译全文'}
+            {done && done < total ? '继续翻译' : '翻译全文'}
           </button>
         )}
         {total > 0 && (
@@ -106,14 +106,14 @@ export function ParallelPanel() {
         </button>
         <Menu open={more} onClose={() => setMore(false)} anchor={moreRef} align="end" label="更多">
           <MenuItem disabled={running} onSelect={() => void runFullText({ from: currentPage, to: currentPage })}>
-            只译这一页
+            仅翻译本页
           </MenuItem>
-          <MenuItem disabled={running || busy} title="用现在的模型和术语重来，你改过的段落不动" onSelect={() => void again()}>
-            重译这一页
+          <MenuItem disabled={running || busy} title="使用当前模型与术语重新翻译（保留已手动锁定的段落）" onSelect={() => void again()}>
+            重译本页
           </MenuItem>
           <MenuLine />
           <MenuItem checked={follow} onSelect={() => setFollow((v) => !v)}>
-            跟着论文翻页
+            跟随阅读页码
           </MenuItem>
           <MenuLine />
           <MenuItem icon="download" onSelect={() => void exportAs('bilingual')}>
@@ -165,8 +165,8 @@ function PageSection({ pageIndex, root, issues }: { pageIndex: number; root: Rea
     <section ref={ref} className="pair-page" data-page-section={pageIndex} data-waiting={!loaded || undefined}>
       <h3>第 {pageIndex + 1} 页</h3>
       {!loaded && visible && <span className="spin" />}
-      {loaded?.error && <div className="note-box err">这一页的文字没解析出来：{loaded.error}</div>}
-      {paras?.length === 0 && !loaded?.error && <p className="hint">这一页没有可以翻译的文字，可能是扫描件或者整页的图。</p>}
+      {loaded?.error && <div className="note-box err">本页文字解析失败：{loaded.error}</div>}
+      {paras?.length === 0 && !loaded?.error && <p className="hint">本页暂无可翻译文本，可能是扫描件或纯图片页。</p>}
       {paras?.map((p) => (
         <ParaItem key={p.id} p={p} issue={issues.get(p.id)} />
       ))}
@@ -175,7 +175,7 @@ function PageSection({ pageIndex, root, issues }: { pageIndex: number; root: Rea
 }
 
 const KINDS: { id: IssueKind; name: string }[] = [
-  { id: 'overflow', name: '放不下' },
+  { id: 'overflow', name: '排版溢出' },
   { id: 'placeholder', name: '公式不对' },
   { id: 'numbers', name: '数字不对' },
   { id: 'short', name: '太短' },
@@ -204,7 +204,7 @@ function EditBox({ text, onText, load, save, onDone }: EditProps) {
   return (
     <div className="edit-box">
       <textarea className="textarea" aria-label="改译文" rows={3} autoFocus disabled={text === null} value={text ?? ''} onChange={(e) => onText(e.target.value)} />
-      <p className="hint">{'{v0}'} 这样的记号代表公式，留着别动。改过的段落会锁住，以后批量重译不覆盖。</p>
+      <p className="hint">{'{v0}'} 为公式占位符，请勿删除。手动修改的段落将自动锁定，批量重译时不会被覆盖。</p>
       <div className="line">
         <button
           type="button"
@@ -370,8 +370,8 @@ function ParaItem({ p, issue }: { p: Paragraph; issue?: DiagnosticIssue }) {
               {st.status === 'running' ? '正在翻译' : '排队中'}
             </span>
           )}
-          {done && st.manual && <span>你改过</span>}
-          {done && !st.manual && st.staleReason === 'glossary' && <span title="译完以后术语表改过">术语改过</span>}
+          {done && st.manual && <span>已手动修改</span>}
+          {done && !st.manual && st.staleReason === 'glossary' && <span title="翻译后术语表已变更">术语已更新</span>}
           {done && !st.manual && st.staleReason === 'model' && <span title="这段是别的模型或服务译的">换过模型</span>}
           {issue && (
             <span className="badge warn" title={issue.reason}>

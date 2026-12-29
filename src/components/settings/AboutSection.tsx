@@ -34,7 +34,7 @@ export function AboutSection() {
     <section className="form">
       <h3>版本</h3>
       <p>
-        PaperBridge {d ? `客户端 ${d.version}（${d.platform}）` : `网页版 ${APP_VERSION}${installed ? '，已装到主屏幕' : ''}`}
+        PaperBridge {d ? `客户端 ${d.version}（${d.platform}）` : `网页版 ${APP_VERSION}${installed ? ' · 已安装为应用' : ''}`}
       </p>
       <div className="line wrap">
         <button type="button" className="btn" disabled={checking} onClick={() => void check()}>
@@ -42,20 +42,20 @@ export function AboutSection() {
         </button>
         {!d && (
           <button type="button" className={`btn${webUpdateReady ? ' primary' : ''}`} onClick={() => void applyWebUpdate()}>
-            {webUpdateReady ? '刷新到新版' : '重新加载'}
+            {webUpdateReady ? '更新至新版' : '重新加载'}
           </button>
         )}
       </div>
       {webUpdateReady && (
         <div className="note-box ok">
           <Icon name="ok" />
-          <div>网站上已经是新版了，刷新一下就能用。</div>
+          <div>检测到新版本，刷新页面即可生效。</div>
         </div>
       )}
       {pageLatest && !webUpdateReady && (
         <div className="note-box">
           <Icon name="check" />
-          <div>这个网页就是服务器上最新的。</div>
+          <div>当前已是最新版本。</div>
         </div>
       )}
       {update && (
@@ -64,13 +64,13 @@ export function AboutSection() {
           <div>
             {update.hasUpdate ? (
               <>
-                有新版 {update.latest}，
+                发现新版本 {update.latest}，
                 <a href={update.url} target="_blank" rel="noreferrer">
-                  去下载
+                  前往下载
                 </a>
               </>
             ) : (
-              `已经是最新版（${update.latest}）`
+              `当前已是最新版（${update.latest}）`
             )}
           </div>
         </div>
@@ -78,7 +78,7 @@ export function AboutSection() {
       {error && (
         <div className="note-box err">
           <Icon name="err" />
-          <div>GitHub 上的新版没查成：{error}</div>
+          <div>检查 GitHub 更新失败：{error}</div>
         </div>
       )}
     </section>

@@ -10,11 +10,11 @@ function Stepper({ label, value, text, min, max, step, onChange }: { label: stri
   const to = (v: number) => onChange(Math.round(Math.min(max, Math.max(min, v)) * 100) / 100);
   return (
     <div className="stepper" role="group" aria-label={label}>
-      <button type="button" className="tool sm" aria-label={`${label}，小一点`} disabled={value <= min} onClick={() => to(value - step)}>
+      <button type="button" className="tool sm" aria-label={`${label}，减小`} disabled={value <= min} onClick={() => to(value - step)}>
         <Icon name="minus" size="sm" />
       </button>
       <b className="num">{text}</b>
-      <button type="button" className="tool sm" aria-label={`${label}，大一点`} disabled={value >= max} onClick={() => to(value + step)}>
+      <button type="button" className="tool sm" aria-label={`${label}，增大`} disabled={value >= max} onClick={() => to(value + step)}>
         <Icon name="plus" size="sm" />
       </button>
     </div>
@@ -39,7 +39,7 @@ export function LookSection() {
           <h3 className="grow">颜色</h3>
           {tuned && (
             <button type="button" className="link small" onClick={() => setTune(style.id, null)}>
-              恢复“{style.name}”本来的颜色
+              恢复「{style.name}」默认配色
             </button>
           )}
         </div>
@@ -49,7 +49,7 @@ export function LookSection() {
         <Option label="主题色">
           <AccentPicker />
         </Option>
-        <Option label="顶栏" hint={style.layout.nav === 'rail' ? '这种风格的导航在左边，调的是左边那一条。' : undefined}>
+        <Option label="顶栏" hint={style.layout.nav === 'rail' ? '该风格导航栏位于左侧，此项调整左侧导航栏配色。' : undefined}>
           <TopPicker />
         </Option>
         {style.tunes.base && (
@@ -64,7 +64,7 @@ export function LookSection() {
         <Option label="纸色">
           <PaperPicker />
         </Option>
-        <Option label="样子">
+        <Option label="预览">
           <div className="paper-sample">
             <p lang="en">
               <mark>We call our particular attention “Scaled Dot-Product Attention”.</mark> The input consists of queries and keys of dimension <i>d</i>
@@ -73,29 +73,29 @@ export function LookSection() {
             <p>我们把这种注意力称为“缩放点积注意力”，输入由查询和键组成。</p>
           </div>
         </Option>
-        <Option label="四周">
+        <Option label="页边距">
           <label className="check switch">
             <input type="checkbox" checked={look.crop} onChange={(e) => setLook({ crop: e.target.checked })} />
-            裁掉多余的白边
-            <span className="hint">同样的窗口，正文能放大两成左右。用笔写字时会自动把白边还回来。</span>
+            自动裁切页边距
+            <span className="hint">相同窗口下正文约放大 20%；启用手写批注时将自动恢复页边距。</span>
           </label>
         </Option>
-        <Option label="周围">
+        <Option label="界面联动">
           <label className="check switch">
             <input type="checkbox" checked={look.followPaper ?? style.id === 'classic'} disabled={style.id === 'ink'} onChange={(e) => setLook({ followPaper: e.target.checked })} />
-            阅读界面跟着纸色走
-            <span className="hint">选了羊皮纸，工具栏和右栏也偏暖；选了夜间，周围也变暗。</span>
+            阅读界面跟随纸张色调
+            <span className="hint">选择暖色纸张或深色纸张时，工具栏与侧栏同步适配色调。</span>
           </label>
         </Option>
-        <Option label="图片" hint="只影响深色的纸。">
+        <Option label="图片" hint="仅对深色纸张生效。">
           <Seg
             label="深色纸上的图片"
             value={look.figures}
             onChange={(figures) => setLook({ figures })}
             options={[
-              { value: 'auto', label: '只有照片保持原色' },
-              { value: 'keep', label: '都保持原色' },
-              { value: 'invert', label: '都反色' },
+              { value: 'auto', label: '仅照片保持原色' },
+              { value: 'keep', label: '全部图片保持原色' },
+              { value: 'invert', label: '全部随页面反色' },
             ]}
           />
         </Option>
@@ -106,8 +106,8 @@ export function LookSection() {
             onChange={(marks) => setLook({ marks })}
             options={[
               { value: 'auto', label: '跟随风格' },
-              { value: 'fill', label: '涂底色' },
-              { value: 'line', label: '画线' },
+              { value: 'fill', label: '背景高亮' },
+              { value: 'line', label: '下划线' },
             ]}
           />
         </Option>
@@ -141,7 +141,7 @@ export function LookSection() {
             )}
           </div>
         </Option>
-        <Option label="样子">
+        <Option label="预览">
           <p className="prose">维度越高，点积的数值散得越开，softmax 的梯度就越小。所以要除以维度的平方根，把数值拉回来。</p>
         </Option>
       </section>
@@ -185,7 +185,7 @@ export function LookSection() {
             onChange={(motion) => setLook({ motion })}
             options={[
               { value: 'full', label: '完整' },
-              { value: 'less', label: '少一点' },
+              { value: 'less', label: '减弱' },
               { value: 'off', label: '关闭' },
             ]}
           />

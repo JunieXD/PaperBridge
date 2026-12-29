@@ -78,7 +78,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           {stackSnippet && <pre className="code scroll">{stackSnippet}</pre>}
           <div className="line wrap">
             <button type="button" className="btn primary" onClick={this.handleReset}>
-              再试一次
+              点击重试
             </button>
             <button type="button" className="btn" onClick={() => window.location.reload()}>
               重新加载
@@ -99,7 +99,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <b>{baseTitle}</b>
           <p>{err.message || '未知错误'}</p>
           <button type="button" className="btn sm" onClick={this.handleReset}>
-            再试一次
+            点击重试
           </button>
         </div>
       </div>

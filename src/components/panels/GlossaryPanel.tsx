@@ -109,7 +109,7 @@ export function GlossaryPanel() {
       for (const r of rows) trackChangedTerm(r.source);
       toast(`导入了 ${rows.length} 条术语`);
     } catch (e) {
-      toast(`没导入成：${(e as Error).message}`, 'err');
+      toast(`导入失败：${(e as Error).message}`, 'err');
     }
   };
   const exportFile = () =>
@@ -124,7 +124,7 @@ export function GlossaryPanel() {
       const res = await retranslateGlossaryTerms(changedTerms);
       setChangedTerms([]);
       setAffected(null);
-      toast(`重译了 ${res.retranslated} 段${res.skippedManual ? `，你改过的 ${res.skippedManual} 段没动` : ''}`);
+      toast(`已重译 ${res.retranslated} 段${res.skippedManual ? `（跳过 ${res.skippedManual} 段手动锁定译文）` : ''}`);
     } catch (e) {
       toast(describeError(e), 'err');
     } finally {
@@ -188,7 +188,7 @@ export function GlossaryPanel() {
           </div>
         ) : (
           <div className="empty">
-            <p>{entries?.length ? '没有找到' : '还没有术语。加进来以后，用大模型翻译时会照着这里的译名。'}</p>
+            <p>{entries?.length ? '没有找到' : '暂无术语。添加后，大模型翻译将优先采用此处译名。'}</p>
           </div>
         )}
       </div>

@@ -31,7 +31,7 @@ async function clearPage() {
   const rows = await strokesHere();
   if (!rows.length) return;
   const { currentPage } = useReader.getState();
-  if (await confirmAction({ title: `清空第 ${currentPage + 1} 页的手写？`, body: `这一页有 ${rows.length} 笔，清空后找不回来。`, confirm: '清空', danger: true })) {
+  if (await confirmAction({ title: `清空第 ${currentPage + 1} 页的手写？`, body: `当前页共 ${rows.length} 笔，此操作不可恢复。`, confirm: '清空', danger: true })) {
     await db.inks.bulkDelete(rows.map((r) => r.id));
   }
 }
@@ -94,7 +94,7 @@ export function ToolStrip() {
             </MenuItem>
             <MenuLine />
             <MenuItem icon="trash" danger onSelect={() => void clearPage()}>
-              清空这一页
+              清空本页
             </MenuItem>
           </Menu>
         </div>

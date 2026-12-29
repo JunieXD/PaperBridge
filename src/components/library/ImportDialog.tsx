@@ -17,8 +17,8 @@ interface Line {
 }
 
 function importedText(r: { added: number; linked: number; skipped: number }): string {
-  const parts = [r.added > 0 && `导入了 ${r.added} 条`, r.linked > 0 && `${r.linked} 条本来就有，也放进这个分类了`, r.skipped > 0 && `${r.skipped} 条重复的跳过了`].filter(Boolean);
-  return parts.length ? `${parts.join('，')}。` : '里面没有认得的题录。';
+  const parts = [r.added > 0 && `已导入 ${r.added} 条`, r.linked > 0 && `${r.linked} 条已在库中并关联至当前分类`, r.skipped > 0 && `${r.skipped} 条重复已跳过`].filter(Boolean);
+  return parts.length ? `${parts.join('，')}。` : '未识别到有效题录。';
 }
 
 export function ImportDialog({
@@ -83,9 +83,9 @@ export function ImportDialog({
           ...state[i],
           state: r.duplicate && !linked ? 'dup' : 'ok',
           text: linked
-            ? `文库里已经有，也放进这个分类了：${r.title}`
+            ? `已在库中，已关联至当前分类：${r.title}`
             : r.duplicate
-              ? `本来就在${collectionId ? '这个分类' : '文库'}里：${r.title}`
+              ? `已在${collectionId ? '当前分类' : '文库'}中：${r.title}`
               : `${r.title}${r.note ? `（${r.note}）` : ''}`,
           docId: r.docId,
         };
@@ -114,7 +114,7 @@ export function ImportDialog({
       setBibText('');
       if (r.docIds[0]) onImported(r.docIds[0]);
     } catch (e) {
-      setBibMsg({ tone: 'err', text: `没导入成：${(e as Error).message}` });
+      setBibMsg({ tone: 'err', text: `导入失败：${(e as Error).message}` });
     } finally {
       setRunning(false);
     }
@@ -150,22 +150,22 @@ export function ImportDialog({
             }}
           >
             <Icon name="upload" size="lg" />
-            <p>{touch ? '选几个 PDF，或者一整个文件夹' : '把 PDF 或者整个文件夹拖到这里'}</p>
+            <p>{touch ? '选择 PDF 文件或整个文件夹' : '拖拽 PDF 文件或文件夹到此处'}</p>
             <div className="line wrap">
               <button type="button" className="btn primary" data-autofocus="" onClick={() => pdfRef.current?.click()}>
-                选 PDF
+                选择 PDF
               </button>
               <button type="button" className="btn" onClick={() => folderRef.current?.click()}>
-                选文件夹
+                选择文件夹
               </button>
             </div>
-            <p className="hint">文件夹里的子文件夹会变成分类，不是 PDF 的自动跳过。</p>
+            <p className="hint">子文件夹将自动映射为分类目录，非 PDF 文件自动跳过。</p>
           </div>
           {colTree.length > 0 && (
             <label className="field">
-              <span>文件夹放在哪里</span>
+              <span>目标分类位置</span>
               <select className="select" value={folderTargetId} onChange={(e) => setFolderTargetId(e.target.value)}>
-                <option value="">最上层，和现有的分类并列</option>
+                <option value="">顶级分类（与现有分类并列）</option>
                 {colTree.map(({ col, depth }) => (
                   <option key={col.id} value={col.id}>
                     {'　'.repeat(depth)}
@@ -204,7 +204,7 @@ export function ImportDialog({
       {tab === 'link' && (
         <div className="form">
           <label className="field">
-            <span>一行一个，DOI、arXiv 编号、论文网址都行</span>
+            <span>每行一条，支持 DOI、arXiv 编号或 PDF 链接</span>
             <textarea
               className="textarea mono"
               rows={5}
@@ -214,11 +214,11 @@ export function ImportDialog({
               disabled={running}
             />
           </label>
-          <p className="hint">arXiv 的会连 PDF 一起下载。DOI 先取题录，再找能免费下载的 PDF，找不到就只留题录。</p>
+          <p className="hint">arXiv 将自动下载 PDF；DOI 先获取题录并尝试开放获取 PDF，失败时仅保留题录。</p>
           <div className="line">
             {running ? (
               <button type="button" className="btn" onClick={() => ctrl.current?.abort()}>
-                停下
+                停止
               </button>
             ) : (
               <button type="button" className="btn primary" disabled={!text.trim()} onClick={() => void runLinks()}>
@@ -244,7 +244,7 @@ export function ImportDialog({
       {tab === 'bibtex' && (
         <div className="form">
           <label className="field">
-            <span>把知网、EndNote、BibTeX、RIS 的题录贴进来</span>
+            <span>粘贴知网、EndNote、BibTeX 或 RIS 题录</span>
             <textarea
               className="textarea"
               rows={6}
@@ -254,13 +254,13 @@ export function ImportDialog({
               disabled={running}
             />
           </label>
-          <p className="hint">知网的关键词会变成标签。以后把知网下载的 PDF 拖进来，会按标题自动对上。</p>
+          <p className="hint">知网关键词将自动转为标签；后续导入对应 PDF 时将按标题自动匹配合并。</p>
           <div className="line wrap">
             <button type="button" className="btn primary" disabled={running || !bibText.trim()} onClick={() => void importRefs(bibText)}>
               添加
             </button>
             <button type="button" className="btn" disabled={running} onClick={() => bibRef.current?.click()}>
-              选题录文件
+              选择文件
             </button>
           </div>
           <input
@@ -281,11 +281,11 @@ export function ImportDialog({
             </div>
           )}
           <p className="hint">
-            常在网页上找论文的话，装上{' '}
+            如需在浏览器网页直接抓取文献，可安装{' '}
             <a href="https://github.com/royhang/PaperBridge/releases/latest" target="_blank" rel="noreferrer">
               浏览器扩展
             </a>
-            ，在知网、arXiv、IEEE 的页面上点一下就存进来。
+            ，支持知网、arXiv、IEEE 等站点一键保存至文库。
           </p>
         </div>
       )}

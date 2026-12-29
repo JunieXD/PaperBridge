@@ -73,7 +73,7 @@ export function AccentPicker() {
   const now = accentOf(style, look.tunes[style.id]);
   const preset = style.accents.findIndex((a) => a.h === now.h && a.s === now.s);
   const [custom, setCustom] = useState(preset < 0);
-  if (!style.accents.length) return <p className="hint">这种风格只用黑白，没有主题色。</p>;
+  if (!style.accents.length) return <p className="hint">该风格为纯黑白模式，不支持自定义主题色。</p>;
   const swatch = (a: Accent) => accentSwatch(style.id, a, dark);
   const apply = (accent: Accent) => setTune(style.id, { accent });
   const open = custom || preset < 0;
@@ -92,7 +92,7 @@ export function AccentPicker() {
             }}
           />
         ))}
-        <Blob color={RAINBOW} name="自己调" on={open} onPick={() => setCustom(true)} />
+        <Blob color={RAINBOW} name="自定义" on={open} onPick={() => setCustom(true)} />
       </div>
       {open && (
         <div className="sliders">
@@ -112,7 +112,7 @@ export function AccentPicker() {
 }
 
 const TOPS: { id: Exclude<TopChoice, object>; name: string }[] = [
-  { id: 'none', name: '不上色' },
+  { id: 'none', name: '默认' },
   { id: 'tint', name: '淡主题色' },
   { id: 'accent', name: '主题色' },
   { id: 'dark', name: '深色' },
@@ -125,7 +125,7 @@ export function TopPicker() {
   const dark = useTheme((s) => s.dark);
   const bar = useTheme((s) => s.vars['--bar']);
   const style = STYLES[useTheme((s) => s.style)];
-  if (!style.tunes.top) return <p className="hint">这种风格只用黑白。</p>;
+  if (!style.tunes.top) return <p className="hint">该风格为纯黑白模式。</p>;
   const tune = look.tunes[style.id];
   const top = tune?.top ?? style.top ?? 'none';
   const accent = accentOf(style, tune);
@@ -137,7 +137,7 @@ export function TopPicker() {
         {TOPS.map((t) => (
           <Blob key={t.id} color={t.id === 'none' ? bar : topGround(t.id, accent, dark)} name={t.name} on={top === t.id} onPick={() => apply(t.id)} />
         ))}
-        <Blob color={RAINBOW} name="自己调" on={!!own} onPick={() => own ?? apply({ ...fromHex(topGround('accent', accent, dark)) })} />
+        <Blob color={RAINBOW} name="自定义" on={!!own} onPick={() => own ?? apply({ ...fromHex(topGround('accent', accent, dark)) })} />
       </div>
       {own && (
         <div className="sliders">
@@ -175,7 +175,7 @@ export function BasePicker() {
         {presets.map((p) => (
           <Blob key={p.name} color={tone(p.h, p.c)} name={p.name} on={base?.h === p.h && base?.c === p.c} onPick={() => setTune(style.id, { base: { h: p.h, c: p.c } })} />
         ))}
-        <Blob color={RAINBOW} name="自己调" on={!!base && !known} onPick={() => (!base || known) && setTune(style.id, { base: { h: base?.h ?? 90, c: 0.02 } })} />
+        <Blob color={RAINBOW} name="自定义" on={!!base && !known} onPick={() => (!base || known) && setTune(style.id, { base: { h: base?.h ?? 90, c: 0.02 } })} />
       </div>
       {base && !known && (
         <div className="sliders">

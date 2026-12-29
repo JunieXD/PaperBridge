@@ -44,7 +44,7 @@ function OpenDocsButton() {
         <span className="clip">{last.title}</span>
       </button>
       {docs.length > 1 && (
-        <button ref={ref} type="button" className="tool sm" aria-label={`打开了 ${docs.length} 篇论文`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <button ref={ref} type="button" className="tool sm" aria-label={`已打开 ${docs.length} 篇文献`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <Icon name="down" size="sm" />
         </button>
       )}
@@ -60,7 +60,7 @@ function TabsMenuButton() {
   if (!count) return null;
   return (
     <>
-      <button ref={ref} type="button" className="tool" data-tip="已打开的论文" aria-label={`打开了 ${count} 篇论文`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button ref={ref} type="button" className="tool" data-tip="已打开的文献" aria-label={`已打开 ${count} 篇文献`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span className="num">{count}</span>
         <Icon name="down" size="sm" />
       </button>
@@ -72,7 +72,7 @@ function TabsMenuButton() {
 function ModeButton() {
   const dark = useTheme((s) => s.dark);
   return (
-    <button type="button" className="tool" data-tip={dark ? '换成浅色' : '换成深色'} aria-label={dark ? '换成浅色' : '换成深色'} onClick={toggleMode}>
+    <button type="button" className="tool" data-tip={dark ? '切换为浅色模式' : '切换为深色模式'} aria-label={dark ? '切换为浅色模式' : '切换为深色模式'} onClick={toggleMode}>
       <Icon name={dark ? 'moon' : 'sun'} />
     </button>
   );

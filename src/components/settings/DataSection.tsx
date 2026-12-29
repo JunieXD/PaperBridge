@@ -43,7 +43,7 @@ async function importSettings(f: File) {
     useSettings.getState().set(data);
     toast('设置已导入');
   } catch (e) {
-    toast(`没导入成：${errorText(e)}`, 'err');
+    toast(`导入失败：${errorText(e)}`, 'err');
   }
 }
 
@@ -57,9 +57,9 @@ export function DataSection() {
       const { exportLibrary } = await import('../../library/backup');
       const blob = await exportLibrary(setProgress);
       download(`paperbridge-backup-${new Date().toLocaleDateString('sv-SE')}.zip`, blob, 'application/zip');
-      toast(`备份好了，${(blob.size / 1048576).toFixed(1)} MB`);
+      toast(`备份完成（${(blob.size / 1048576).toFixed(1)} MB）`);
     } catch (e) {
-      toast(`没备份成：${errorText(e)}`, 'err');
+      toast(`备份失败：${errorText(e)}`, 'err');
     } finally {
       setProgress('');
     }
@@ -69,16 +69,16 @@ export function DataSection() {
     try {
       const { importLibrary } = await import('../../library/backup');
       const r = await importLibrary(f, setProgress);
-      toast(`恢复好了：${r.docs} 篇论文，${r.notes} 条笔记${r.skippedDocs ? `，${r.skippedDocs} 篇本来就有` : ''}`);
+      toast(`恢复完成：${r.docs} 篇文献，${r.notes} 条笔记${r.skippedDocs ? `（跳过 ${r.skippedDocs} 篇已存在）` : ''}`);
     } catch (e) {
-      toast(`没恢复成：${errorText(e)}`, 'err');
+      toast(`恢复失败：${errorText(e)}`, 'err');
     } finally {
       setProgress('');
     }
   };
   const clearTranslations = async () => {
     const n = await db.translations.count();
-    if (!(await confirmAction({ title: '清除全部翻译缓存？', body: `有 ${n} 条。清除以后，再看译文要重新翻译。`, confirm: '清除', danger: true }))) return;
+    if (!(await confirmAction({ title: '清除全部翻译缓存？', body: `当前共 ${n} 条缓存记录。清除后查看译文需重新翻译。`, confirm: '清除', danger: true }))) return;
     await db.translations.clear();
     toast('翻译缓存已清除');
   };
@@ -86,8 +86,8 @@ export function DataSection() {
   return (
     <>
       <section className="form">
-        <h3>整个文库</h3>
-        <p className="hint">论文、分类、标签、笔记、术语、对话和翻译缓存都在备份里，API Key 不在。恢复是合并进来，不会盖掉已有的。</p>
+        <h3>文库备份与恢复</h3>
+        <p className="hint">备份包含文献、分类、标签、笔记、术语、对话与翻译缓存（不含 API Key）。恢复时采用增量合并，不覆盖已有数据。</p>
         <div className="line wrap">
           <button type="button" className="btn primary" disabled={busy} onClick={() => void backup()}>
             备份
@@ -103,7 +103,7 @@ export function DataSection() {
       </section>
       <section className="form">
         <h3>设置</h3>
-        <p className="hint">导出的文件里有 API Key，别随便发给别人。</p>
+        <p className="hint">导出文件包含 API Key，请妥善保管。</p>
         <div className="line wrap">
           <button type="button" className="btn" onClick={exportSettings}>
             导出设置
@@ -120,8 +120,8 @@ export function DataSection() {
           <button
             type="button"
             className="btn"
-            title="段落切得不对时用。重新打开论文后生效。"
-            onClick={() => void db.paragraphs.clear().then(() => toast('重新打开论文后，会再切一次段落'))}
+            title="段落切分异常时使用，重新打开文献后生效。"
+            onClick={() => void db.paragraphs.clear().then(() => toast('已清除段落缓存，重新打开文献后将重新分段'))}
           >
             重新切分段落
           </button>
