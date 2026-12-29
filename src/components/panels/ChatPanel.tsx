@@ -282,6 +282,7 @@ export function ChatPanel() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [compactingChatId, setCompactingChatId] = useState<string | null>(null);
   const [lastTraceState, setLastTraceState] = useState<{ chatId: string; trace: ChatContextTrace } | null>(null);
+  const [pinnedDraftState, setPinnedDraftState] = useState<{ chatId: string; value: string } | null>(null);
   const [navQuery, setNavQuery] = useState('');
   const [collapsedState, setCollapsedState] = useState<{ scope: string; keys: Record<string, boolean> }>({ scope: '', keys: {} });
   const [flashTurn, setFlashTurn] = useState<number | null>(null);
@@ -337,6 +338,7 @@ export function ChatPanel() {
 
   const ctrlRef = useRef<AbortController | null>(null);
   const compactCtrlRef = useRef<AbortController | null>(null);
+  const pinnedSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listInnerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -613,6 +615,7 @@ export function ChatPanel() {
     () => () => {
       ctrlRef.current?.abort();
       compactCtrlRef.current?.abort();
+      if (pinnedSaveTimerRef.current) clearTimeout(pinnedSaveTimerRef.current);
       if (streamRafRef.current) cancelAnimationFrame(streamRafRef.current);
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -842,6 +845,7 @@ export function ChatPanel() {
     const id = chat?.id ?? uid();
     const existingMemorySummary = chat?.memorySummary;
     const existingMemoryCovered = chat?.memoryCoveredCount ?? 0;
+    const existingPinnedRules = (pinnedDraftState?.chatId === chat?.id ? pinnedDraftState?.value : chat?.pinnedRules)?.trim() || '';
     const currentPage = (attached[0]?.pageIndex ?? useReader.getState().currentPage) + 1;
     const recentQuery = history
       .filter((m) => m.role === 'user')
@@ -866,6 +870,7 @@ export function ChatPanel() {
         updatedAt: Date.now(),
         ...(existingMemorySummary ? { memorySummary: existingMemorySummary } : {}),
         ...(existingMemoryCovered > 0 ? { memoryCoveredCount: existingMemoryCovered } : {}),
+        ...(existingPinnedRules ? { pinnedRules: existingPinnedRules } : {}),
       });
       setChatId(id);
       const pages = effectiveCtxMode !== 'none' ? await ensureDocPages(pdf, docId) : null;
@@ -900,6 +905,7 @@ export function ChatPanel() {
         const compacted = buildCompactedChatHistory(history, {
           memorySummary: existingMemorySummary,
           memoryCoveredCount: existingMemoryCovered,
+          pinnedRules: existingPinnedRules,
           recentPrior: opts.recentPrior,
           stripCurrentImages: opts.stripCurrentImages,
         });
@@ -1037,6 +1043,12 @@ export function ChatPanel() {
   });
   const coveredTurns = Math.floor(coveredCount / 2);
   const activeTrace = chat && lastTraceState?.chatId === chat.id ? lastTraceState.trace : null;
+  const pinnedRulesValue = chat
+    ? pinnedDraftState?.chatId === chat.id
+      ? pinnedDraftState.value
+      : (chat.pinnedRules ?? '')
+    : '';
+  const hasMemoryBadge = Boolean(chat && (chat.memorySummary || chat.pinnedRules?.trim()));
 
   return (
     <>
@@ -1060,10 +1072,10 @@ export function ChatPanel() {
           ))}
         </select>
         <div className="spacer" />
-        {chat && (chat.memorySummary || turns.length >= 2) && (
+        {chat && (chat.memorySummary || chat.pinnedRules?.trim() || turns.length >= 1) && (
           <button
             type="button"
-            className={`btn sm${memoryOpen ? ' primary' : chat.memorySummary ? ' active' : ''}`}
+            className={`btn sm${memoryOpen ? ' primary' : hasMemoryBadge ? ' active' : ''}`}
             onClick={() => {
               setMemoryOpen((v) => !v);
               setNavOpen(false);
@@ -1160,6 +1172,36 @@ export function ChatPanel() {
             )}
           </div>
           {activeTrace && <div className="chat-memory-trace">{formatContextTraceSummary(activeTrace)}</div>}
+          <div className="chat-pinned-box">
+            <label className="chat-pinned-label" htmlFor="pb-chat-pinned-rules">
+              本会话固定要求（永不淘汰，每轮自动生效）
+            </label>
+            <textarea
+              id="pb-chat-pinned-rules"
+              className="chat-pinned-rules"
+              rows={2}
+              placeholder="可选：例如「推导不要跳步」「先给结论再证明」「公式全部用 LaTeX」"
+              value={pinnedRulesValue}
+              disabled={streaming !== null}
+              onChange={(e) => {
+                const val = e.target.value;
+                const cid = chat.id;
+                setPinnedDraftState({ chatId: cid, value: val });
+                if (pinnedSaveTimerRef.current) clearTimeout(pinnedSaveTimerRef.current);
+                pinnedSaveTimerRef.current = setTimeout(() => {
+                  pinnedSaveTimerRef.current = null;
+                  void db.chats.update(cid, { pinnedRules: val.trim(), updatedAt: Date.now() });
+                }, 400);
+              }}
+              onBlur={() => {
+                if (pinnedSaveTimerRef.current) {
+                  clearTimeout(pinnedSaveTimerRef.current);
+                  pinnedSaveTimerRef.current = null;
+                }
+                void db.chats.update(chat.id, { pinnedRules: pinnedRulesValue.trim(), updatedAt: Date.now() });
+              }}
+            />
+          </div>
           {chat.memorySummary && <div className="chat-memory-body">{chat.memorySummary}</div>}
         </div>
       )}

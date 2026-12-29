@@ -130,6 +130,8 @@ export interface ChatRecord {
   memorySummary?: string;
   /** Number of leading messages in `messages` already absorbed into `memorySummary`. */
   memoryCoveredCount?: number;
+  /** User-pinned standing instructions for every answer in this conversation (never evicted). */
+  pinnedRules?: string;
 }
 
 /** Normalized point [x (0..1), y (0..1), pressure (0..1)] for Apple Pencil / stylus ink. */

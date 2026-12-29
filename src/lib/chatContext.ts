@@ -17,8 +17,8 @@ export const COMPACT_TRIGGER_MESSAGES = 4;
 export const COMPACT_MANUAL_MIN_MESSAGES = 2;
 export const COMPACT_TRIGGER_TOKENS = 1400;
 export const MAX_PRIOR_ASSISTANT_CHARS = 1200;
-export const MAX_MEMORY_SUMMARY_CHARS = 1000;
-export const MAX_INSTANT_MEMORY_CHARS = 950;
+export const MAX_MEMORY_SUMMARY_CHARS = 1500;
+export const MAX_INSTANT_MEMORY_CHARS = 1500;
 export const SMART_CONTEXT_BUDGET_CHARS = 18_000;
 export const OVERFLOW_RECOVERY_BUDGET_CHARS = 8_000;
 
@@ -30,6 +30,8 @@ const IMAGE_PAYLOAD_OVERFLOW_RE = /\b413\b|payload too large|request too large|i
 const FORMULA_RE = /\$\$[\s\S]+?\$\$|\$[^\n$]+\$/g;
 const PAGE_CITE_RE = /\(\s*p\.\s*\d+\s*\)|第\s*\d+\s*页|\bp\.\s*\d+\b/gi;
 const CONCLUSION_RE = /因此|所以|综上|结论|定义|证明|注意|therefore|conclusion|thus/i;
+const STANDING_RULE_RE =
+  /(?:以后|之后|接下来|后面|后续|从现在开始|从今往后|每次|每轮|所有回答|每个回答|一律|请始终|始终|一直|记住|别忘了|不要再|不要省略|保持这个|按这个格式|按这种风格|统一用|都用|请都|always|from now on|every response|every answer|in all future|remember to|do not skip)/i;
 
 export interface ChatContextTrace {
   paperMode: 'smart' | 'full' | 'none';
@@ -121,6 +123,24 @@ function stripLeadingQuotes(text: string): string {
   return lines.slice(i).join(' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Detect whether a user message states a standing rule/preference for future answers. */
+export function isStandingRuleText(text: string): boolean {
+  const core = stripLeadingQuotes(text);
+  return core.length >= 2 && STANDING_RULE_RE.test(core);
+}
+
+/** Extract the concise standing-rule clause(s) from a user message, stripped of leading quotes. */
+export function extractStandingRuleLine(text: string): string {
+  const core = stripLeadingQuotes(text);
+  if (!core) return '';
+  const clauses = core
+    .split(/[。！？!?;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const matched = clauses.filter((c) => STANDING_RULE_RE.test(c));
+  return truncateText(matched.length > 0 ? matched.join('；') : core, 110);
+}
+
 function extractAnswerKeypoints(content: string): string {
   const clean = content.replace(/\r/g, '').trim();
   if (!clean) return '';
@@ -174,7 +194,8 @@ export function compileInstantMemory(opts: {
 }): string {
   const maxChars = opts.maxChars ?? MAX_INSTANT_MEMORY_CHARS;
   let archivedCount = 0;
-  const bullets: string[] = [];
+  const pinnedBullets: string[] = [];
+  const regularBullets: string[] = [];
 
   if (opts.prevSummary?.trim()) {
     for (const rawLine of opts.prevSummary.split(/\r?\n/)) {
@@ -185,7 +206,11 @@ export function compileInstantMemory(opts: {
         archivedCount += Number(archMatch[1]) || 0;
         continue;
       }
-      if (!bullets.includes(line)) bullets.push(line);
+      if (/^-\s*\[长期要求\]/.test(line)) {
+        if (!pinnedBullets.includes(line)) pinnedBullets.push(line);
+      } else if (!regularBullets.includes(line)) {
+        regularBullets.push(line);
+      }
     }
   }
 
@@ -196,6 +221,14 @@ export function compileInstantMemory(opts: {
       const next = opts.slice[i + 1];
       const assistant = next?.role === 'assistant' ? next : undefined;
       if (assistant) i++;
+
+      if (isStandingRuleText(m.content)) {
+        const ruleLine = extractStandingRuleLine(m.content);
+        if (ruleLine) {
+          const pinnedEntry = `- [长期要求] ${ruleLine}`;
+          if (!pinnedBullets.includes(pinnedEntry)) pinnedBullets.push(pinnedEntry);
+        }
+      }
 
       const imgPages = m.images?.length
         ? [...new Set(m.images.map((im) => im.pageIndex).filter((p): p is number => typeof p === 'number' && p >= 0))]
@@ -210,24 +243,29 @@ export function compileInstantMemory(opts: {
       const qCore = truncateText(stripLeadingQuotes(m.content) || m.content.replace(/\s+/g, ' ').trim(), 65);
       const aPoints = assistant ? extractAnswerKeypoints(assistant.content) : '';
       const entry = aPoints ? `- Q${turnNo} ${imgTag}${qCore} → ${aPoints}` : `- Q${turnNo} ${imgTag}${qCore}`;
-      if (!bullets.includes(entry)) bullets.push(entry);
+      if (!regularBullets.includes(entry)) regularBullets.push(entry);
       turnNo++;
     } else if (m.role === 'assistant') {
       const aPoints = extractAnswerKeypoints(m.content);
       if (aPoints) {
         const entry = `- A${turnNo} ${aPoints}`;
-        if (!bullets.includes(entry)) bullets.push(entry);
+        if (!regularBullets.includes(entry)) regularBullets.push(entry);
       }
       turnNo++;
     }
   }
 
-  const render = () =>
-    archivedCount > 0 ? [`- [更早 ${archivedCount} 条记录已归档]`, ...bullets].join('\n') : bullets.join('\n');
+  const render = () => {
+    const lines: string[] = [...pinnedBullets];
+    if (archivedCount > 0) lines.push(`- [更早 ${archivedCount} 条记录已归档]`);
+    lines.push(...regularBullets);
+    return lines.join('\n');
+  };
 
   let out = render();
-  while (out.length > maxChars && bullets.length > 1) {
-    bullets.shift();
+  // Never evict pinned standing rules while ordinary turn bullets remain.
+  while (out.length > maxChars && regularBullets.length > 0) {
+    regularBullets.shift();
     archivedCount++;
     out = render();
   }
@@ -299,6 +337,7 @@ export function buildCompactedChatHistory(
   opts?: {
     memorySummary?: string;
     memoryCoveredCount?: number;
+    pinnedRules?: string;
     recentPrior?: number;
     stripCurrentImages?: boolean;
   },
@@ -324,8 +363,28 @@ export function buildCompactedChatHistory(
         }
       : rawCurrent;
 
+  const manualRules = opts?.pinnedRules?.trim() ?? '';
   if (history.length === 1) {
-    return { apiMessages: [current], recentStartIndex: 0, uncoveredCount: 0, prunedOldImages: 0, hasCheckpoint: false };
+    if (!manualRules) {
+      return { apiMessages: [current], recentStartIndex: 0, uncoveredCount: 0, prunedOldImages: 0, hasCheckpoint: false };
+    }
+    return {
+      apiMessages: [
+        {
+          role: 'user',
+          content: `<conversation_checkpoint covered_messages="0">\n本会话用户指定的持久回答要求（后续每轮均须严格遵守）：\n${manualRules}\n</conversation_checkpoint>`,
+        },
+        {
+          role: 'assistant',
+          content: '已了解本会话的固定要求，我将严格遵守并结合论文原文回答。',
+        },
+        current,
+      ],
+      recentStartIndex: 0,
+      uncoveredCount: 0,
+      prunedOldImages: 0,
+      hasCheckpoint: true,
+    };
   }
 
   const recentPrior = Math.max(0, opts?.recentPrior ?? RECENT_HISTORY_MESSAGES);
@@ -346,10 +405,26 @@ export function buildCompactedChatHistory(
 
   const safeCovered = Math.max(0, Math.min(opts?.memoryCoveredCount ?? 0, recentStartIndex));
   const uncovered = prior.slice(safeCovered, recentStartIndex);
+  const uncoveredRules: string[] = [];
+  for (const m of uncovered) {
+    if (m.role === 'user' && isStandingRuleText(m.content)) {
+      const ruleLine = extractStandingRuleLine(m.content);
+      if (ruleLine && !uncoveredRules.includes(ruleLine)) uncoveredRules.push(ruleLine);
+    }
+  }
   const recalled = uncovered.length > 0 ? recallUncoveredSnippet(uncovered, current.content) : '';
   const summary = opts?.memorySummary?.trim() ?? '';
 
+  const ruleBlocks: string[] = [];
+  if (manualRules) ruleBlocks.push(manualRules);
+  for (const r of uncoveredRules) {
+    if (!summary.includes(r)) ruleBlocks.push(`- ${r}`);
+  }
+
   const sections: string[] = [];
+  if (ruleBlocks.length > 0) {
+    sections.push(`本会话用户指定的持久回答要求（后续每轮均须严格遵守）：\n${ruleBlocks.join('\n')}`);
+  }
   if (summary) sections.push(summary);
   if (recalled) sections.push(`Relevant earlier exchange:\n${recalled}`);
 
@@ -409,10 +484,11 @@ export function buildCompactionMessages(opts: {
   prevSummary?: string;
   slice: readonly ChatMessage[];
 }): ChatMessage[] {
-  const system = `You maintain a compact, factual memory card for an academic Q&A session about the paper "${opts.title}". Output in ${opts.to} as concise bullet points ONLY (under 450 characters total, no preamble or markdown code fences). Preserve:
+  const system = `You maintain a compact, factual memory card for an academic Q&A session about the paper "${opts.title}". Output in ${opts.to} as concise bullet points ONLY (under 700 characters total, no preamble or markdown code fences). Preserve:
+- Any standing user formatting, tone, or answering rules VERBATIM at the top prefixed with "- [长期要求] " (never drop them)
 - Agreed notation, symbols, and concept definitions
 - Key conclusions, formulas, and cited page numbers like (p.3)
-- User preferences, focus areas, or corrections
+- User focus areas or corrections
 Drop greetings, filler, and verbose derivations.`;
 
   const transcript = opts.slice

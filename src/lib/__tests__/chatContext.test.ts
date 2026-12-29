@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../providers/types';
 import {
   COMPACT_TRIGGER_TOKENS,
+  MAX_INSTANT_MEMORY_CHARS,
+  MAX_MEMORY_SUMMARY_CHARS,
   buildCompactedChatHistory,
   buildCompactionMessages,
   compileInstantMemory,
@@ -13,6 +15,7 @@ import {
   formatPriorImageStub,
   isContextOverflowError,
   isImagePayloadOverflowError,
+  isStandingRuleText,
   normalizeMemorySummary,
   prunePriorMessage,
 } from '../chatContext';
@@ -199,6 +202,49 @@ describe('DeepSeek Harness-inspired chatContext helpers', () => {
     expect(msgs[1].images).toBeUndefined();
 
     expect(normalizeMemorySummary('```markdown\n- 要点 1\n- 要点 2\n```')).toBe('- 要点 1\n- 要点 2');
-    expect(normalizeMemorySummary('A'.repeat(1500)).length).toBeLessThanOrEqual(1001);
+    expect(normalizeMemorySummary('A'.repeat(2000)).length).toBeLessThanOrEqual(MAX_MEMORY_SUMMARY_CHARS + 1);
+  });
+
+  it('uses 1500-char memory budget and pins standing rules so they are never evicted on overflow', () => {
+    expect(MAX_INSTANT_MEMORY_CHARS).toBe(1500);
+    expect(MAX_MEMORY_SUMMARY_CHARS).toBe(1500);
+
+    expect(isStandingRuleText('以后每次推导都不要跳步，并先给结论')).toBe(true);
+    expect(isStandingRuleText('From now on always show full derivations')).toBe(true);
+    expect(isStandingRuleText('这个公式的含义是什么？')).toBe(false);
+
+    const slice: ChatMessage[] = [
+      { role: 'user', content: '以后每次推导都不要跳步，并先给结论' },
+      { role: 'assistant', content: '好的，后续回答会先给结论并展开完整推导。' },
+      ...Array.from({ length: 15 }, (_, i) => [
+        { role: 'user' as const, content: `第 ${i + 2} 个普通问题 ${'Q'.repeat(30)}` },
+        { role: 'assistant' as const, content: `普通回答结论 ${i + 2} ${'A'.repeat(60)}` },
+      ]).flat(),
+    ];
+    const mem = compileInstantMemory({ slice, startTurnNumber: 1, maxChars: 420 });
+    expect(mem).toContain('[长期要求] 以后每次推导都不要跳步，并先给结论');
+    expect(mem).toContain('条记录已归档]');
+    expect(mem.length).toBeLessThanOrEqual(421);
+
+    // Manual pinnedRules apply even on turn 1
+    const firstTurn = buildCompactedChatHistory([{ role: 'user', content: '解释定理 1' }], {
+      pinnedRules: '- 所有公式均给出变量说明',
+    });
+    expect(firstTurn.hasCheckpoint).toBe(true);
+    expect(firstTurn.apiMessages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(firstTurn.apiMessages[0].content).toContain('所有公式均给出变量说明');
+
+    // Uncovered standing rules in prior turns surface immediately before compaction
+    const uncoveredRule = buildCompactedChatHistory(
+      [
+        { role: 'user', content: '以后回答一律先给结论' },
+        { role: 'assistant', content: '好的。' },
+        { role: 'user', content: '解释引理 2' },
+        { role: 'assistant', content: '引理 2 给出上界。' },
+        { role: 'user', content: '再看推论 3' },
+      ],
+      { memoryCoveredCount: 0 },
+    );
+    expect(uncoveredRule.apiMessages[0].content).toContain('以后回答一律先给结论');
   });
 });
