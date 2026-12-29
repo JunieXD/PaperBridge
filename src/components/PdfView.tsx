@@ -10,6 +10,7 @@ import { useSettings } from '../store/settings';
 import { cleanSelectedText } from '../lib/text';
 import { computeFitPreviewTransform, computeFitWidthScale } from '../lib/fitWidth';
 import { inkStrokeLayer } from '../lib/ink';
+import { registerPdfTextLayer } from '../lib/pdfTextSelection';
 import { computeCanvasDpr, viewerRootMargin } from '../lib/perf';
 import { noteLayer, resolveSelectionTarget } from '../lib/selection';
 import type { PdfSearchMatch } from '../lib/pdfSearch';
@@ -555,11 +556,7 @@ export function PdfView() {
         onScroll();
         if (useReader.getState().selection) setSelection(null);
       }}
-      onMouseDown={(e) => {
-        (e.target as HTMLElement).closest('.textLayer')?.classList.add('selecting');
-      }}
       onMouseUp={() => {
-        containerRef.current?.querySelectorAll('.textLayer.selecting').forEach((el) => el.classList.remove('selecting'));
         onMouseUp();
       }}
       onTouchEnd={() => {
@@ -656,6 +653,7 @@ const PageView = memo(function PageView({ index, size, scale, pdf, docId, observ
     let mounted = false;
     let renderTask: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['render']> | null = null;
     let textLayer: InstanceType<typeof pdfjs.TextLayer> | null = null;
+    let unregisterTextLayer: (() => void) | null = null;
     let tlTimer: ReturnType<typeof setTimeout> | null = null;
     (async () => {
       const page = await pdf.getPage(index + 1);
@@ -695,7 +693,11 @@ const PageView = memo(function PageView({ index, size, scale, pdf, docId, observ
       if (cancelled) return;
       const fresh = document.createElement('div');
       fresh.className = 'textLayer';
-      textLayer = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: fresh, viewport: vp });
+      textLayer = new pdfjs.TextLayer({
+        textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
+        container: fresh,
+        viewport: vp,
+      });
       await textLayer.render();
       if (cancelled) return;
       const end = document.createElement('div');
@@ -703,10 +705,12 @@ const PageView = memo(function PageView({ index, size, scale, pdf, docId, observ
       fresh.append(end);
       // keep pdf.js' element (it carries data-main-rotation + sizing styles)
       tl.replaceChildren(fresh);
+      unregisterTextLayer = registerPdfTextLayer(fresh, end);
     })().catch((e) => !cancelled && console.error('render page', index, e));
     return () => {
       cancelled = true;
       if (tlTimer) clearTimeout(tlTimer);
+      unregisterTextLayer?.();
       renderTask?.cancel();
       textLayer?.cancel();
       if (canvas && !mounted) canvas.width = canvas.height = 0;
@@ -843,6 +847,7 @@ function drawPage(page: PageProxy, scale: number, canvasHolder: HTMLElement, tex
   canvas.height = Math.floor(vp.height * dpr);
   const task = page.render({ canvas, viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
   let textLayer: InstanceType<typeof pdfjs.TextLayer> | null = null;
+  let unregisterTextLayer: (() => void) | null = null;
   let tlTimer: ReturnType<typeof setTimeout> | null = null;
   (async () => {
     try {
@@ -864,17 +869,23 @@ function drawPage(page: PageProxy, scale: number, canvasHolder: HTMLElement, tex
     if (cancelled) return;
     const fresh = document.createElement('div');
     fresh.className = 'textLayer';
-    textLayer = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: fresh, viewport: vp });
+    textLayer = new pdfjs.TextLayer({
+      textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
+      container: fresh,
+      viewport: vp,
+    });
     await textLayer.render();
     if (cancelled) return;
     const end = document.createElement('div');
     end.className = 'endOfContent';
     fresh.append(end);
     textHolder.replaceChildren(fresh);
+    unregisterTextLayer = registerPdfTextLayer(fresh, end);
   })().catch((e) => !cancelled && console.error('draw page', e));
   return () => {
     cancelled = true;
     if (tlTimer) clearTimeout(tlTimer);
+    unregisterTextLayer?.();
     task.cancel();
     textLayer?.cancel();
     if (!mounted) canvas.width = canvas.height = 0;
