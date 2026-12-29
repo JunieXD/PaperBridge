@@ -34,6 +34,7 @@ interface DragState {
 export const CropLayer = memo(function CropLayer({ pdf, pageIndex, layer, disabled = false, canvasHolderRef }: CropLayerProps) {
   const cropMode = useReader((s) => s.cropMode);
   const cropDraft = useReader((s) => s.cropDraft);
+  const setCropMode = useReader((s) => s.setCropMode);
   const setCropDraft = useReader((s) => s.setCropDraft);
   const handoffImageToChat = useReader((s) => s.handoffImageToChat);
 
@@ -232,7 +233,7 @@ export const CropLayer = memo(function CropLayer({ pdf, pageIndex, layer, disabl
               {capturing && <span className="spin" />}
               发到问答
             </button>
-            <button type="button" className="tool sm" disabled={capturing} aria-label="取消这次框选" data-tip="取消" onClick={() => setCropDraft(null)}>
+            <button type="button" className="tool sm" disabled={capturing} aria-label="取消框选并退出" data-tip="取消并退出" onClick={() => setCropMode(false)}>
               <Icon name="close" size="sm" />
             </button>
           </div>

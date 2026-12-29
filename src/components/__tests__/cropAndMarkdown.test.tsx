@@ -8,8 +8,9 @@ import type { CropDraft } from '../../store/reader';
 const mockState = vi.hoisted(() => ({
   cropMode: false,
   cropDraft: null as CropDraft | null,
-  setCropDraft: () => {},
-  handoffImageToChat: () => {},
+  setCropMode: vi.fn(),
+  setCropDraft: vi.fn(),
+  handoffImageToChat: vi.fn(),
 }));
 
 vi.mock('../../store/reader', () => ({
@@ -23,6 +24,9 @@ describe('CropLayer & MarkdownBody render safety', () => {
   afterEach(() => {
     mockState.cropMode = false;
     mockState.cropDraft = null;
+    mockState.setCropMode.mockClear();
+    mockState.setCropDraft.mockClear();
+    mockState.handoffImageToChat.mockClear();
   });
 
   it('renders CropLayer safely when cropMode is active and cropDraft is null (white-screen regression)', () => {
@@ -62,6 +66,7 @@ describe('CropLayer & MarkdownBody render safety', () => {
       expect(html).toContain('分析实验表');
       expect(html).toContain('解读曲线趋势');
       expect(html).toContain('发到问答');
+      expect(html).toContain('取消框选并退出');
       expect(html).toContain('画框');
     }
   });
