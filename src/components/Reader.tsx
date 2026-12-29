@@ -684,7 +684,7 @@ function CropBanner() {
   return (
     <div className="crop-banner" role="status">
       <Icon name="crop" size={14} />
-      <span>框选图表模式：在 PDF 上拖拽框选 Figure 架构图、实验表格或曲线区域，松开后一键发给多模态 AI（Esc 退出）</span>
+      <span>框选图表模式：在 PDF 上拖拽框选 Figure 架构图、实验表格或公式区域，支持点击「画框」标出重点后再发给多模态 AI（Esc 退出）</span>
       <div className="spacer" />
       <button type="button" className="btn ghost sm" onClick={() => setCropMode(false)}>
         退出框选

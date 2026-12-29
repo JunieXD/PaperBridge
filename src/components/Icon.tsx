@@ -37,6 +37,7 @@ const PATHS: Record<string, string> = {
   play: 'M6 4l14 8-14 8z',
   pause: 'M7 5h3v14H7zM14 5h3v14h-3z',
   stop: 'M6 6h12v12H6z',
+  square: 'M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5z',
   download: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3',
   refresh: 'M23 4v6h-6M1 20v-6h6M3.5 9a9 9 0 0114.8-3.4L23 10M1 14l4.7 4.4A9 9 0 0020.5 15',
   send: 'M22 2L11 13M22 2l-7 20-4-9-9-4z',

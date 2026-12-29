@@ -10,7 +10,23 @@ export const MAX_PENDING_IMAGES = 4;
 export const MAX_HISTORY_IMAGES = 4;
 export const MAX_PRIOR_HISTORY_MESSAGES = 4;
 export const MIN_CROP_PX = 16;
+export const MIN_ANNOTATION_PX = 8;
 export const JPEG_QUALITY = 0.88;
+
+export interface CropAnnotationBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+}
+
+export const CROP_BOX_COLORS = [
+  { hex: '#ef4444', label: '红框' },
+  { hex: '#2563eb', label: '蓝框' },
+  { hex: '#16a34a', label: '绿框' },
+  { hex: '#f59e0b', label: '黄框' },
+] as const;
 
 export const FIGURE_QUICK_PROMPTS = [
   {
@@ -58,6 +74,76 @@ export function normalizeCropRect(
     pxW,
     pxH,
   };
+}
+
+/**
+ * Normalize two pointer points in container coordinates into a `[0, 1]` box clamped inside `cropRect`,
+ * along with its pixel size in container space.
+ */
+export function normalizeSubRectInCrop(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  containerW: number,
+  containerH: number,
+  cropRect: NRect,
+): { rect: NRect; pxW: number; pxH: number } {
+  const safeW = Math.max(1, containerW);
+  const safeH = Math.max(1, containerH);
+  const cropLeft = cropRect.x * safeW;
+  const cropTop = cropRect.y * safeH;
+  const cropPxW = Math.max(1, cropRect.w * safeW);
+  const cropPxH = Math.max(1, cropRect.h * safeH);
+  const clampX = (v: number) => Math.max(cropLeft, Math.min(cropLeft + cropPxW, v));
+  const clampY = (v: number) => Math.max(cropTop, Math.min(cropTop + cropPxH, v));
+  const cx0 = clampX(startX);
+  const cx1 = clampX(endX);
+  const cy0 = clampY(startY);
+  const cy1 = clampY(endY);
+  const x0 = Math.min(cx0, cx1);
+  const x1 = Math.max(cx0, cx1);
+  const y0 = Math.min(cy0, cy1);
+  const y1 = Math.max(cy0, cy1);
+  const pxW = x1 - x0;
+  const pxH = y1 - y0;
+  return {
+    rect: {
+      x: (x0 - cropLeft) / cropPxW,
+      y: (y0 - cropTop) / cropPxH,
+      w: pxW / cropPxW,
+      h: pxH / cropPxH,
+    },
+    pxW,
+    pxH,
+  };
+}
+
+/** Draw crop-relative annotation rectangles onto a rendered crop canvas with proportional crisp borders. */
+export function drawCropAnnotations(
+  ctx: Pick<CanvasRenderingContext2D, 'save' | 'restore' | 'strokeRect' | 'strokeStyle' | 'lineWidth' | 'lineJoin'>,
+  width: number,
+  height: number,
+  annotations?: readonly CropAnnotationBox[],
+): void {
+  if (!annotations?.length || width <= 0 || height <= 0) return;
+  const lineWidth = Math.max(3, Math.min(7, Math.round(Math.min(width, height) * 0.018)));
+  const half = lineWidth / 2;
+  ctx.save();
+  ctx.lineWidth = lineWidth;
+  ctx.lineJoin = 'miter';
+  for (const box of annotations) {
+    if (!(box.w > 0 && box.h > 0)) continue;
+    const x0 = Math.max(half, Math.min(width - half, box.x * width));
+    const y0 = Math.max(half, Math.min(height - half, box.y * height));
+    const x1 = Math.max(half, Math.min(width - half, (box.x + box.w) * width));
+    const y1 = Math.max(half, Math.min(height - half, (box.y + box.h) * height));
+    const rw = Math.max(1, x1 - x0);
+    const rh = Math.max(1, y1 - y0);
+    ctx.strokeStyle = box.color || '#ef4444';
+    ctx.strokeRect(x0, y0, rw, rh);
+  }
+  ctx.restore();
 }
 
 /** Scale dimensions proportionally so the longest side is at most `maxDim`, never upscaling. */
@@ -315,6 +401,7 @@ function cropFromRenderedCanvas(
   rect: NRect,
   pageIndex: number,
   layer: InkTarget,
+  annotations?: readonly CropAnnotationBox[],
 ): ChatImage {
   const sx = Math.max(0, Math.floor(rect.x * sourceCanvas.width));
   const sy = Math.max(0, Math.floor(rect.y * sourceCanvas.height));
@@ -330,6 +417,7 @@ function cropFromRenderedCanvas(
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, width, height);
+    drawCropAnnotations(ctx, width, height, annotations);
     return canvasToChatImage(out, { pageIndex, layer });
   } finally {
     out.width = out.height = 0;
@@ -347,8 +435,9 @@ export async function capturePdfRegion(opts: {
   layer: InkTarget;
   rect: NRect;
   sourceCanvas?: HTMLCanvasElement | null;
+  annotations?: readonly CropAnnotationBox[];
 }): Promise<ChatImage> {
-  const { pdf, pageIndex, layer, rect, sourceCanvas } = opts;
+  const { pdf, pageIndex, layer, rect, sourceCanvas, annotations } = opts;
   if (layer === 'original' && pdf) {
     try {
       const page = await pdf.getPage(pageIndex + 1);
@@ -366,6 +455,10 @@ export async function capturePdfRegion(opts: {
         // Do not call getContext('2d') before page.render(): PDF.js v6 acquires a no-alpha context internally
         // and fills `background` before drawing.
         await page.render({ canvas, viewport: cropVp, background: '#ffffff' }).promise;
+        if (annotations?.length) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) drawCropAnnotations(ctx, outW, outH, annotations);
+        }
         return canvasToChatImage(canvas, { pageIndex, layer });
       } finally {
         canvas.width = canvas.height = 0;
@@ -377,7 +470,7 @@ export async function capturePdfRegion(opts: {
   if (!sourceCanvas || sourceCanvas.width === 0 || sourceCanvas.height === 0) {
     throw new Error('当前页面尚未渲染完成，请稍候再试');
   }
-  return cropFromRenderedCanvas(sourceCanvas, rect, pageIndex, layer);
+  return cropFromRenderedCanvas(sourceCanvas, rect, pageIndex, layer, annotations);
 }
 
 /** Decode a pasted or uploaded image blob into a size-capped JPEG `ChatImage`. */

@@ -61,6 +61,8 @@ describe('CropLayer & MarkdownBody render safety', () => {
       expect(html).toContain('解释架构');
       expect(html).toContain('分析实验表');
       expect(html).toContain('解读曲线趋势');
+      expect(html).toContain('发到问答');
+      expect(html).toContain('画框');
     }
   });
 

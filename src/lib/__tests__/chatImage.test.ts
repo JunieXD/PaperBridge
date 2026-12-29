@@ -5,11 +5,13 @@ import {
   computePdfCropRenderPlan,
   computeScaledDimensions,
   computeThumbBox,
+  drawCropAnnotations,
   formatChatErrorWithVisionHint,
   getChatThumbUrl,
   imageDataUrl,
   isVisionUnsupportedError,
   normalizeCropRect,
+  normalizeSubRectInCrop,
   parseImageDataUrl,
   peekChatThumbUrl,
   prepareMultimodalHistory,
@@ -123,5 +125,68 @@ describe('chatImage helpers', () => {
     // Slice landing on an assistant message drops leading orphaned assistant turn
     const orphaned = [u(1), a(1), u(2), a(2), u(3), u(4), a(4), u(5)];
     expect(selectApiChatHistory(orphaned)).toEqual([u(3), u(4), a(4), u(5)]);
+  });
+
+  it('normalizes annotation sub-rects clamped inside the committed crop region', () => {
+    const crop = { x: 0.2, y: 0.25, w: 0.5, h: 0.4 };
+    // Container 400x400 -> crop spans x:[80,280] (w=200), y:[100,260] (h=160)
+    const inside = normalizeSubRectInCrop(100, 120, 180, 200, 400, 400, crop);
+    expect(inside.pxW).toBe(80);
+    expect(inside.pxH).toBe(80);
+    expect(inside.rect.x).toBeCloseTo(20 / 200, 5);
+    expect(inside.rect.y).toBeCloseTo(20 / 160, 5);
+    expect(inside.rect.w).toBeCloseTo(80 / 200, 5);
+    expect(inside.rect.h).toBeCloseTo(80 / 160, 5);
+
+    // Reverse drag extending past crop bounds clamps cleanly to [0, 1]
+    const clamped = normalizeSubRectInCrop(350, 300, 20, 60, 400, 400, crop);
+    expect(clamped.pxW).toBe(200);
+    expect(clamped.pxH).toBe(160);
+    expect(clamped.rect).toEqual({ x: 0, y: 0, w: 1, h: 1 });
+  });
+
+  it('draws proportional inset annotation strokes on canvas context and skips empty input', () => {
+    const calls: Array<{ x: number; y: number; w: number; h: number; color: string; lineWidth: number }> = [];
+    let saved = 0;
+    let restored = 0;
+    const mockCtx = {
+      strokeStyle: '',
+      lineWidth: 0,
+      lineJoin: '' as CanvasLineJoin,
+      save() {
+        saved++;
+      },
+      restore() {
+        restored++;
+      },
+      strokeRect(x: number, y: number, w: number, h: number) {
+        calls.push({ x, y, w, h, color: String(this.strokeStyle), lineWidth: this.lineWidth });
+      },
+    };
+
+    // Empty annotations is a no-op
+    drawCropAnnotations(mockCtx, 200, 100, []);
+    expect(saved).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    // Small crop clamps lineWidth to minimum 3 and insets full-size box
+    drawCropAnnotations(mockCtx, 100, 80, [{ x: 0, y: 0, w: 1, h: 1, color: '#ef4444' }]);
+    expect(saved).toBe(1);
+    expect(restored).toBe(1);
+    expect(calls[0]).toEqual({ x: 1.5, y: 1.5, w: 97, h: 77, color: '#ef4444', lineWidth: 3 });
+
+    // Large crop clamps lineWidth to maximum 7
+    calls.length = 0;
+    drawCropAnnotations(mockCtx, 1600, 900, [
+      { x: 0.25, y: 0.2, w: 0.5, h: 0.4, color: '#2563eb' },
+      { x: 0.1, y: 0.1, w: 0, h: 0.2, color: '#16a34a' },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].x).toBeCloseTo(400, 6);
+    expect(calls[0].y).toBeCloseTo(180, 6);
+    expect(calls[0].w).toBeCloseTo(800, 6);
+    expect(calls[0].h).toBeCloseTo(360, 6);
+    expect(calls[0].color).toBe('#2563eb');
+    expect(calls[0].lineWidth).toBe(7);
   });
 });
