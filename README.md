@@ -54,11 +54,11 @@
 
 ## 近期亮点
 
-**从多模态看图、上下文工程与丝滑流式输出，到全新七套主题系统（v2.3 – v2.6.2）。**
+**从多模态看图、上下文工程与丝滑流式输出，到全新七套主题与独立字体（v2.3 – v2.6.3）。**
 
 | 版本方向 | 核心升级 |
 | --- | --- |
-| **🎨 全新主题系统与七套风格（v2.6）** | 内置原版（默认）、留白、Material、浮岛、书卷、工作台、墨水屏七套风格（均含浅色 / 深色）；支持独立自定义主题色、底色、顶栏颜色、论文纸色、字体、字号、行距、疏密、圆角与动效（仅存本机，不随云同步）。Electron 窗口背景色与 Android 系统栏随主题同步持久化；PDF 默认自动裁切页边距（启用手写时自动恢复），深色纸张反色时智能还原真实照片；全站界面文案全面规范化。 |
+| **🎨 全新主题系统、七套风格与独立字体（v2.6）** | 内置原版（默认）、留白、Material、浮岛、书卷、工作台、墨水屏七套风格（均含浅色 / 深色）；支持为每套主题独立设置界面字体（黑体 / 宋体 / 楷体 / 等宽 / 自定义本机字体名），以及主题色、底色、顶栏颜色、论文纸色、字号、行距、疏密、圆角与动效（仅存本机，不随云同步）。「书卷」主题阅读顶栏沿用原版多标签页与三段式图标排布，并保留竹纸暖色、宋体与线装书文武线；Electron 窗口背景色与 Android 系统栏随主题同步持久化；PDF 默认自动裁切页边距（启用手写时自动恢复），深色纸张反色时智能还原真实照片；全站界面文案全面规范化。 |
 | **🖼️ 多模态框选图表与画框标注（v2.4）** | 在 PDF 上框选架构图、实验表格或公式区域即可发送给支持视觉的模型，支持「画框」重点标注（4 色、撤销 / 清空）与内置快捷分析；配套缩略图降采样 LRU 缓存与历史截图自动卸载，兼顾看图质量与 Token 预算。 |
 | **🧠 上下文工程与 100 层递归子会话（v2.5）** | 引入双语 / LaTeX / 图片 Token 计量、三种正文上下文策略（智能 BM25 检索 / 附带全文 / 仅引用）、上下文溢出自动降级重试、`[user, assistant]` 检查点投影、双策略滚动记忆压缩（默认零额外调用本地极速压缩 / 可选后台智能摘要）与单行可观测账本；记忆预算 `1500` 字、自动置顶 `[长期要求]` 并支持可编辑「本会话固定要求」。划词支持「引用提问」与纯内存递归「临时子会话」（最多 **100 层**，有界嵌套摘要，退出恢复滚动位置与草稿并静默清空）。 |
 | **⚡ 丝滑流式输出、公式与选区优化（v2.4 – v2.5）** | 新增帧率无关的自适应字符平滑器（60Hz / 120Hz 节奏一致，保护 UTF-16 代理对与 LaTeX 反斜杠）、单调不可变分块 `<StreamingMarkdown />` 与隔离实时气泡渲染（告别 `O(N²)` 重解析）；升级 KaTeX `0.16.47`、支持多行 `$$`、`<sub>`/`<sup>` 与行内公式标点防孤立换行；修复 PDF 双栏阅读顺序 DOM 重排与反向选择，提供连续平滑选区高亮层；零重渲染右侧栏拖拽配合 GPU `transform` 实时缩放预览。 |
@@ -187,38 +187,35 @@
 
 </details>
 
-<details>
-<summary><b>查看早期核心能力视觉海报（示意）</b></summary>
-
-<img src="docs/screenshots/features-bento.png" alt="PaperBridge 早期核心能力概览海报" width="100%" />
-
-> *注：此海报为早期版本视觉示意，画面中所标“~100ms”等耗时数字并非实测性能基准，图中加密描述仅针对可同步的客户端设置，不代表整个文献库端到端加密；最新完整能力与安全边界请以本文相应章节为准。*
-
-</details>
-
 ---
 
 ## 界面预览
 
 ### 双语精读，保留论文原有的阅读逻辑
 
-在同一视图中对照原文与保版式中文译文，在**译文页**与**原文页**均可划词弹出翻译、解释、五色高亮、术语与提问工具栏；右侧 AI 问答直接渲染 KaTeX 数学公式并提示模型标注引用页码。
+在同一视图中对照原文与保版式中文译文，在**译文页**与**原文页**均可划词弹出翻译、解释、五色高亮、术语与提问工具栏；右侧 AI 问答支持**框选图表多模态提问**、直接渲染 KaTeX 数学公式并提示模型标注引用页码。
 
-![PaperBridge 双栏论文阅读、译文划词工具栏与 KaTeX AI 问答](docs/screenshots/reader-dual-formula.png)
+![PaperBridge 双栏论文阅读、框选图表多模态提问与 KaTeX AI 问答](docs/screenshots/reader-dual-formula.png)
+
+### 七套风格与独立字体，随场景切换
+
+原版、留白、Material、浮岛、书卷、工作台、墨水屏七套风格（均含浅色 / 深色），切换后布局、图标、配色与圆角整体联动；每套风格均可单独指定界面字体（含自定义本机字体名），外观仅存本机、不随云同步。
+
+![PaperBridge 七套界面风格与每主题独立字体设置预览](docs/screenshots/themes-showcase.png)
 
 ### 从白天的手写批注，到夜晚的沉浸阅读
 
 <table>
 <tr>
 <td width="50%" align="center" valign="top">
-<img src="docs/screenshots/reader-parchment-ink.png" alt="羊皮纸模式下的原译双层手写批注与笔记定位" width="100%" />
+<img src="docs/screenshots/reader-parchment-ink.png" alt="书卷主题下的原版顶栏排布、双层手写批注与朱批笔记" width="100%" />
 <br/>
-<b>羊皮纸模式 · 原/译双层手写批注与笔记定位</b>
+<b>书卷主题 · 原版顶栏排布、双层手写批注与朱批笔记</b>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="docs/screenshots/reader-dark-dual.png" alt="暗夜模式下的双栏论文阅读与划词流式翻译" width="100%" />
 <br/>
-<b>暗夜模式 · 深色反色纸张与划词流式对照</b>
+<b>暗夜模式 · 深色反色纸张与划词对照翻译</b>
 </td>
 </tr>
 </table>
@@ -273,30 +270,30 @@
 > 更多操作细节、快捷键与功能说明请参阅 **[《PaperBridge 完整使用指南》](docs/USER_GUIDE.md)**。
 
 <details>
-<summary><b>v2.6.2 发布产物清单与 SHA-256 校验方法</b></summary>
+<summary><b>v2.6.3 发布产物清单与 SHA-256 校验方法</b></summary>
 
-Windows、macOS 与 Android 自动化发布工作流在打包完成后均会生成对应的 `.sha256` 校验文件，供下载后验证安装包完整性（详见 [v2.6.2 Release 页面](https://github.com/royhang/PaperBridge/releases/tag/v2.6.2)）：
+Windows、macOS 与 Android 自动化发布工作流在打包完成后均会生成对应的 `.sha256` 校验文件，供下载后验证安装包完整性（详见 [v2.6.3 Release 页面](https://github.com/royhang/PaperBridge/releases/tag/v2.6.3)）：
 
 | 平台 | 发布文件 | 校验清单 |
 | --- | --- | --- |
-| Windows 安装版 | `PaperBridge-Setup-2.6.2-x64.exe` | `PaperBridge-2.6.2-windows.sha256` |
-| Windows 便携版 | `PaperBridge-2.6.2-win-x64.zip` | `PaperBridge-2.6.2-windows.sha256` |
-| macOS Apple Silicon | `PaperBridge-2.6.2-mac-arm64.dmg` | `PaperBridge-2.6.2-macos.sha256` |
-| macOS Intel | `PaperBridge-2.6.2-mac-x64.dmg` | `PaperBridge-2.6.2-macos.sha256` |
-| Android APK | `PaperBridge-2.6.2-android.apk` | `PaperBridge-2.6.2-android.apk.sha256` |
-| 浏览器插件 | `PaperBridge-Connector-2.6.2.zip`（或仓库 `extension/` 目录） | — |
+| Windows 安装版 | `PaperBridge-Setup-2.6.3-x64.exe` | `PaperBridge-2.6.3-windows.sha256` |
+| Windows 便携版 | `PaperBridge-2.6.3-win-x64.zip` | `PaperBridge-2.6.3-windows.sha256` |
+| macOS Apple Silicon | `PaperBridge-2.6.3-mac-arm64.dmg` | `PaperBridge-2.6.3-macos.sha256` |
+| macOS Intel | `PaperBridge-2.6.3-mac-x64.dmg` | `PaperBridge-2.6.3-macos.sha256` |
+| Android APK | `PaperBridge-2.6.3-android.apk` | `PaperBridge-2.6.3-android.apk.sha256` |
+| 浏览器插件 | `PaperBridge-Connector-2.6.3.zip`（或仓库 `extension/` 目录） | — |
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\PaperBridge-Setup-2.6.2-x64.exe -Algorithm SHA256
+Get-FileHash .\PaperBridge-Setup-2.6.3-x64.exe -Algorithm SHA256
 ```
 
 ```bash
 # macOS
-shasum -a 256 PaperBridge-2.6.2-mac-arm64.dmg
+shasum -a 256 PaperBridge-2.6.3-mac-arm64.dmg
 
 # Linux
-sha256sum PaperBridge-2.6.2-android.apk
+sha256sum PaperBridge-2.6.3-android.apk
 ```
 
 > 请将命令输出与对应 `.sha256` 清单中同名文件的哈希值逐字符比对。校验和仅用于验证文件传输完整性，不能替代代码签名或官方发布来源认证。
@@ -315,7 +312,7 @@ sha256sum PaperBridge-2.6.2-android.apk
 
 - **Android 客户端**：支持 Android 8.0+，内置本地跨域代理、系统栏跟随主题变色，并支持系统「用 PaperBridge 打开」PDF，导出的文件默认保存至 `下载/PaperBridge`。*注：若某次构建未使用持久化签名 keystore（见 `.github/workflows/android.yml` 的临时签名回退分支），跨版本直接覆盖安装失败时可先导出备份、卸载旧版后再安装。*
 - **iPadOS / iOS**：用 Safari 打开自托管 HTTPS 地址（或桌面端局域网共享地址），点击 **「分享 → 添加到主屏幕」** 即可全屏运行并支持 Apple Pencil 防误触手写（已专项修复 iPadOS 17.5.1 主屏幕独立窗口的 `IndexedDB` 游标兼容性）。
-- **Chrome / Edge 浏览器抓取插件**：解压 `PaperBridge-Connector-2.6.2.zip`（或直接使用仓库 `extension/` 目录）到固定路径，在 `chrome://extensions`（或 `edge://extensions`）开启 **「开发者模式」→「加载已解压的扩展程序」**。支持桌面本地直连（`127.0.0.1:23129`）与云同步服务器直连两种模式。
+- **Chrome / Edge 浏览器抓取插件**：解压 `PaperBridge-Connector-2.6.3.zip`（或直接使用仓库 `extension/` 目录）到固定路径，在 `chrome://extensions`（或 `edge://extensions`）开启 **「开发者模式」→「加载已解压的扩展程序」**。支持桌面本地直连（`127.0.0.1:23129`）与云同步服务器直连两种模式。
 - **免独立服务器的桌面局域网共享**：打开桌面端「设置 → 云同步 → 局域网共享」（监听 `0.0.0.0:8787`），同一 Wi-Fi 下用平板浏览器访问面板展示的局域网地址并登录同一账号，即可通过局域网同步文献与批注并复用桌面代理。*安全提示：局域网共享使用明文 HTTP 且开放注册，请仅在可信私人网络按需开启、用毕关闭；同时在非 HTTPS 局域网 HTTP 环境下无法使用 Web Crypto `AES-GCM` 设置加密同步，API Key 需在该平板设备上单独配置。*
 
 </details>
