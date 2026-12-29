@@ -443,7 +443,13 @@ export function ChatPanel() {
 
   const enterSubSession = useCallback(
     (selText: string, sourceTurnNum?: number) => {
-      if (ctrlRef.current || subDepth >= MAX_SUB_SESSION_DEPTH) return;
+      if (ctrlRef.current) return;
+      if (subDepth >= MAX_SUB_SESSION_DEPTH) {
+        setChatSelState(null);
+        window.getSelection()?.removeAllRanges();
+        setError('无法再增加新的子会话（已达 100 层上限）');
+        return;
+      }
       const returnScrollTop = listRef.current?.scrollTop ?? 0;
       const pinned = subSession
         ? subSession.seed.parentPinnedRules
@@ -1245,7 +1251,7 @@ export function ChatPanel() {
             <Icon name="back" size={14} /> {subDepth === 1 ? '返回主会话' : `返回第 ${subDepth - 1} 层`}
           </button>
           <span className="chat-sub-badge">
-            <Icon name="branch" size={12} /> 子会话 {subDepth}/{MAX_SUB_SESSION_DEPTH} · 退出清空
+            <Icon name="branch" size={12} /> 子会话 {subDepth} · 退出清空
           </span>
           {subDepth >= 2 && (
             <>
@@ -1477,7 +1483,7 @@ export function ChatPanel() {
                 <p>
                   {subDepth === 1
                     ? '已带入主会话上下文与所选内容，直接输入问题即可追问（退出后自动清空）。'
-                    : `已带入上层会话上下文与所选内容（第 ${subDepth}/${MAX_SUB_SESSION_DEPTH} 层），直接输入问题即可追问（退出返回上一层并清空）。`}
+                    : `已带入上层会话上下文与所选内容（第 ${subDepth} 层），直接输入问题即可追问（退出返回上一层并清空）。`}
                 </p>
               ) : (
                 <>
@@ -1702,7 +1708,7 @@ export function ChatPanel() {
           >
             <Icon name="sparkle" size={13} /> 提问
           </button>
-          {subDepth < MAX_SUB_SESSION_DEPTH && (
+          {subDepth < MAX_SUB_SESSION_DEPTH ? (
             <button
               type="button"
               className="btn sm"
@@ -1710,7 +1716,7 @@ export function ChatPanel() {
               title={
                 subDepth === 0
                   ? '开启临时子会话深入追问（自动带入当前上下文与所选内容，退出后静默删除）'
-                  : `继续开启第 ${subDepth + 1}/${MAX_SUB_SESSION_DEPTH} 层临时子会话追问（退出后返回上一层并静默删除）`
+                  : `继续开启第 ${subDepth + 1} 层临时子会话追问（退出后返回上一层并静默删除）`
               }
               onPointerDown={(e) => {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1729,6 +1735,15 @@ export function ChatPanel() {
               }}
             >
               <Icon name="branch" size={13} /> 子会话
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn sm"
+              disabled
+              title="已达 100 层递归上限，无法再增加新的子会话"
+            >
+              无法再增加新的子会话
             </button>
           )}
           <button

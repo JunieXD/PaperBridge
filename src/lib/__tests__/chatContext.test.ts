@@ -289,8 +289,8 @@ describe('DeepSeek Harness-inspired chatContext helpers', () => {
     expect(subHistory[4].images).toHaveLength(1);
   });
 
-  it('caps recursive sub-sessions at depth 5 and bounds nested parent summaries while keeping pinned rules', () => {
-    expect(MAX_SUB_SESSION_DEPTH).toBe(5);
+  it('caps recursive sub-sessions at depth 100 and bounds nested parent summaries while keeping pinned rules', () => {
+    expect(MAX_SUB_SESSION_DEPTH).toBe(100);
 
     let summary = '- [长期要求] 所有推导均不得跳步\n- Q1 主会话初始定义 C_4 = Z';
     for (let depth = 1; depth <= MAX_SUB_SESSION_DEPTH; depth++) {

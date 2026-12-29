@@ -21,7 +21,7 @@ export const MAX_MEMORY_SUMMARY_CHARS = 1500;
 export const MAX_INSTANT_MEMORY_CHARS = 1500;
 export const SMART_CONTEXT_BUDGET_CHARS = 18_000;
 export const OVERFLOW_RECOVERY_BUDGET_CHARS = 8_000;
-export const MAX_SUB_SESSION_DEPTH = 5;
+export const MAX_SUB_SESSION_DEPTH = 100;
 
 const CJK_RE = /[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/g;
 const MATH_SYNTAX_RE = /[\\^_{}$=<>|]/g;
