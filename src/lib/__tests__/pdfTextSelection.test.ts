@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isNativePdfSelectionBrowser, registerPdfTextLayer } from '../pdfTextSelection';
+import { isNativePdfSelectionBrowser, isSelectionBackward, registerPdfTextLayer } from '../pdfTextSelection';
 
 describe('pdfTextSelection', () => {
   it('detects native PDF selection browsers accurately', () => {
@@ -73,5 +73,20 @@ describe('pdfTextSelection', () => {
       (globalThis as { document?: unknown }).document = prevDoc;
       (globalThis as { window?: unknown }).window = prevWin;
     }
+  });
+
+  it('detects forward and backward selection direction from anchorNode and focusNode', () => {
+    const sameNode = { compareDocumentPosition: () => 0 } as unknown as Node;
+    expect(isSelectionBackward({ anchorNode: sameNode, anchorOffset: 2, focusNode: sameNode, focusOffset: 8 })).toBe(false);
+    expect(isSelectionBackward({ anchorNode: sameNode, anchorOffset: 8, focusNode: sameNode, focusOffset: 2 })).toBe(true);
+
+    const anchorForward = { compareDocumentPosition: () => 4 } as unknown as Node; // FOLLOWING
+    const anchorBackward = { compareDocumentPosition: () => 2 } as unknown as Node; // PRECEDING
+    const other = {} as unknown as Node;
+    expect(isSelectionBackward({ anchorNode: anchorForward, anchorOffset: 0, focusNode: other, focusOffset: 0 })).toBe(false);
+    expect(isSelectionBackward({ anchorNode: anchorBackward, anchorOffset: 0, focusNode: other, focusOffset: 0 })).toBe(true);
+
+    expect(isSelectionBackward({ anchorNode: null, anchorOffset: 0, focusNode: other, focusOffset: 0 })).toBe(false);
+    expect(isSelectionBackward({ anchorNode: sameNode, anchorOffset: 0, focusNode: null, focusOffset: 0 })).toBe(false);
   });
 });

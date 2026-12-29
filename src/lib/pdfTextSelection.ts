@@ -6,6 +6,7 @@
  * Android WebView, and Chromium < 148.
  */
 
+import { reorderTextLayerDom } from './pdfTextOrder';
 import { mergeVisualSelectionRects, type LocalRect } from './selection';
 
 interface NavigatorUADataBrand {
@@ -21,8 +22,21 @@ interface TextLayerEntry {
 const textLayers = new Map<HTMLElement, TextLayerEntry>();
 let globalAC: AbortController | null = null;
 let isPointerDown = false;
-let prevRange: Range | null = null;
 let cachedNativeSelection: boolean | undefined;
+
+/**
+ * Determine whether the active selection was dragged backward (focus precedes anchor in DOM order).
+ * Uses numeric bitmask `2` (`Node.DOCUMENT_POSITION_PRECEDING`) for Node/Vitest portability.
+ */
+export function isSelectionBackward(
+  selection: Pick<Selection, 'anchorNode' | 'anchorOffset' | 'focusNode' | 'focusOffset'>,
+): boolean {
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!anchorNode || !focusNode) return false;
+  if (anchorNode === focusNode) return focusOffset < anchorOffset;
+  if (typeof anchorNode.compareDocumentPosition !== 'function') return false;
+  return Boolean(anchorNode.compareDocumentPosition(focusNode) & 2);
+}
 
 export function isNativePdfSelectionBrowser(
   endOrLayerEl: HTMLElement | null,
@@ -136,7 +150,6 @@ function resetAllLayers() {
   for (const [layer, { endDiv }] of textLayers) {
     resetLayer(endDiv, layer);
   }
-  prevRange = null;
 }
 
 function enableGlobalListeners() {
@@ -207,7 +220,6 @@ function enableGlobalListeners() {
       }
 
       if (active.size === 0) {
-        prevRange = null;
         return;
       }
 
@@ -219,16 +231,7 @@ function enableGlobalListeners() {
       if (cachedNativeSelection) return;
 
       const range = selection.getRangeAt(0);
-      let modifyStart = false;
-      if (prevRange) {
-        try {
-          modifyStart =
-            range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 ||
-            range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0;
-        } catch {
-          modifyStart = false;
-        }
-      }
+      const modifyStart = isSelectionBackward(selection);
 
       let anchor: Node | null = modifyStart ? range.startContainer : range.endContainer;
       if (anchor.nodeType === Node.TEXT_NODE) {
@@ -261,11 +264,8 @@ function enableGlobalListeners() {
       const endDiv = entry?.endDiv;
       if (!endDiv || endDiv === anchorEl) return;
 
-      endDiv.style.width = parentTextLayer.style.width;
-      endDiv.style.height = parentTextLayer.style.height;
       endDiv.style.userSelect = 'text';
       anchorEl.parentElement.insertBefore(endDiv, modifyStart ? anchorEl : anchorEl.nextSibling);
-      prevRange = range.cloneRange();
     },
     { signal },
   );
@@ -273,6 +273,7 @@ function enableGlobalListeners() {
 
 /** Register a mounted PDF.js `.textLayer` and its `.endOfContent` sentinel. Returns an idempotent disposer. */
 export function registerPdfTextLayer(textLayerDiv: HTMLElement, endDiv: HTMLElement): () => void {
+  reorderTextLayerDom(textLayerDiv, endDiv);
   let disposed = false;
   let selLayer: HTMLElement | null = null;
   if (
@@ -305,7 +306,6 @@ export function registerPdfTextLayer(textLayerDiv: HTMLElement, endDiv: HTMLElem
       globalAC.abort();
       globalAC = null;
       isPointerDown = false;
-      prevRange = null;
     }
   };
 }
