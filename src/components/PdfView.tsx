@@ -1,473 +1,415 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import 'pdfjs-dist/web/pdf_viewer.css';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { db, type InkStroke, type InkTarget, type NoteRecord } from '../db/db';
-import { openPdf, pdfjs, sharedWorker, type PDFDocumentProxy } from '../pdf/loader';
-import { ensureTranslatedPageRendered, hydratePageFromCache, pageParagraphs, resumeFullText, runFullText, touchRenderedPage } from '../services/fulltext';
-import type { Paragraph } from '../pdf/types';
+import '../styles/pdf.css';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { db, type InkStroke, type NoteRecord } from '../db/db';
+import { clampReaderScale, COMFORT_SCALE, computeFitPreviewTransform, computeFitWidthScale, PAGE_GAP } from '../lib/fitWidth';
+import { inkStrokeLayer } from '../lib/ink';
+import type { PdfSearchMatch } from '../lib/pdfSearch';
+import { viewerRootMargin } from '../lib/perf';
+import { noteLayer, resolveSelectionTarget } from '../lib/selection';
+import { cleanSelectedText } from '../lib/text';
 import { useReader } from '../store/reader';
 import { useSettings } from '../store/settings';
-import { cleanSelectedText } from '../lib/text';
-import { computeFitPreviewTransform, computeFitWidthScale } from '../lib/fitWidth';
-import { inkStrokeLayer } from '../lib/ink';
-import { registerPdfTextLayer } from '../lib/pdfTextSelection';
-import { computeCanvasDpr, viewerRootMargin } from '../lib/perf';
-import { noteLayer, resolveSelectionTarget } from '../lib/selection';
-import type { PdfSearchMatch } from '../lib/pdfSearch';
-import { InkLayer } from './InkLayer';
-import { CropLayer } from './CropLayer';
-import { ErrorBoundary } from './ErrorBoundary';
+import { useTabs } from '../store/tabs';
+import { useTheme } from '../theme/runtime';
+import { PageView, TransPageView, type PageSize } from './pdf/Page';
+import { Pager } from './pdf/Pager';
+import { useMargins } from './pdf/useMargins';
 
-interface Size {
-  w: number;
-  h: number;
+/** 纸上的一个点，和它在窗口里的位置。缩放、裁边、开关面板以后，让它回到原来的地方。 */
+interface Anchor {
+  page: number;
+  /** 双栏时是左边那张还是右边那张 */
+  col: number;
+  /** 横着占这张纸露出来的部分的比例，竖着占整页（没裁时）的比例。只关心读到哪一行时，x 是 null */
+  x: number | null;
+  y: number;
+  left: number;
+  top: number;
 }
 
-const PAGE_GAP = 14;
-const EMPTY_NOTES: NoteRecord[] = [];
-const EMPTY_INKS: InkStroke[] = [];
+/** 一页的大小先按第一页估，马上能排版；其余的分批去问 */
+function usePageSizes(pdf: NonNullable<ReturnType<typeof useReader.getState>['pdf']>) {
+  const [sizes, setSizes] = useState<PageSize[]>([]);
+  const [exact, setExact] = useState(false);
+  useEffect(() => {
+    let off = false;
+    const sizeOf = async (i: number) => {
+      const v = (await pdf.getPage(i + 1)).getViewport({ scale: 1 });
+      return { w: v.width, h: v.height };
+    };
+    void (async () => {
+      const first = await sizeOf(0);
+      if (off) return;
+      setSizes(Array.from({ length: pdf.numPages }, () => first));
+      const all = [first];
+      if (pdf.numPages > 10) await new Promise<void>((r) => setTimeout(r, 0));
+      for (let i = 1; i < pdf.numPages; i += 8) {
+        all.push(...(await Promise.all(Array.from({ length: Math.min(8, pdf.numPages - i) }, (_, k) => sizeOf(i + k)))));
+        if (off) return;
+      }
+      setSizes(all);
+      setExact(true);
+    })().catch((e) => !off && console.error('page sizes', e));
+    return () => {
+      off = true;
+    };
+  }, [pdf]);
+  return { sizes, exact };
+}
 
-function releaseCanvasHolder(holder: HTMLElement | null) {
-  if (!holder) return;
-  for (const c of holder.querySelectorAll('canvas')) {
-    c.width = c.height = 0;
+function byPage<T extends { pageIndex: number }>(rows: T[] | undefined, translated: (r: T) => boolean) {
+  const out = { original: new Map<number, T[]>(), translated: new Map<number, T[]>() };
+  for (const r of rows ?? []) {
+    const m = translated(r) ? out.translated : out.original;
+    const list = m.get(r.pageIndex);
+    if (list) list.push(r);
+    else m.set(r.pageIndex, [r]);
   }
-  holder.replaceChildren();
+  return out;
 }
-
 
 export function PdfView() {
   const pdf = useReader((s) => s.pdf)!;
   const docId = useReader((s) => s.docId)!;
   const scale = useReader((s) => s.scale);
-  const setScale = useReader((s) => s.setScale);
-  const fitWidth = useReader((s) => s.fitWidth);
-  const sideResizing = useReader((s) => s.sideResizing);
+  const fit = useReader((s) => s.fit);
+  const viewMode = useReader((s) => s.viewMode);
   const outlineOpen = useReader((s) => s.outlineOpen);
   const sideOpen = useReader((s) => s.sideOpen);
-  const applyFitScale = useReader((s) => s.applyFitScale);
-  const setCurrentPage = useReader((s) => s.setCurrentPage);
-  const setSelection = useReader((s) => s.setSelection);
+  const sideResizing = useReader((s) => s.sideResizing);
   const scrollTarget = useReader((s) => s.scrollTarget);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const pagesElRef = useRef<HTMLDivElement>(null);
-  const pageRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const transPageRefs = useRef<(HTMLDivElement | null)[]>([]);
-  /** one row per page (original and/or translation) — used for scrolling and page tracking */
-  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const viewMode = useReader((s) => s.viewMode);
-  const [sizes, setSizes] = useState<Size[]>([]);
-  const [sizesReady, setSizesReady] = useState(false);
+  const drawing = useReader((s) => s.inkTool === 'pen');
+  const searchMatches = useReader((s) => s.searchMatches);
+  const activeHit = useReader((s) => s.searchActiveIndex);
+  const visible = useTabs((s) => s.active.kind === 'doc');
+  const immersed = useReader((s) => s.focusMode);
+  const crop = useTheme((s) => s.crop);
+  const figures = useTheme((s) => (s.paperDark ? s.figures : null));
+  const animated = useTheme((s) => s.animated);
+  const pager = useTheme((s) => s.layout.pager);
+  const { setScale, setCurrentPage, setSelection, applyFitScale } = useReader.getState();
 
-  // Page sizes at scale 1 (needed up front for layout / scroll positions).
-  // Probe large docs in batches of 8 after page 1 so page 1 renders immediately without worker contention.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const first = await pdf.getPage(1);
-      const vp = first.getViewport({ scale: 1 });
-      const guess = Array.from({ length: pdf.numPages }, () => ({ w: vp.width, h: vp.height }));
-      if (!cancelled) setSizes(guess);
-      const all: Size[] = new Array(pdf.numPages);
-      all[0] = { w: vp.width, h: vp.height };
-      if (pdf.numPages > 10) await new Promise<void>((r) => setTimeout(r, 0));
-      for (let start = 1; start < pdf.numPages; start += 8) {
-        if (cancelled) return;
-        const end = Math.min(pdf.numPages, start + 8);
-        const batch = await Promise.all(
-          Array.from({ length: end - start }, async (_, k) => {
-            const p = await pdf.getPage(start + k + 1);
-            const v = p.getViewport({ scale: 1 });
-            return { w: v.width, h: v.height };
-          }),
-        );
-        for (let k = 0; k < batch.length; k++) all[start + k] = batch[k];
-      }
-      if (!cancelled) {
-        setSizes(all);
-        setSizesReady(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [pdf]);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const rows = useRef<(HTMLDivElement | null)[]>([]);
+  const sheets = useRef<{ original: (HTMLDivElement | null)[]; translated: (HTMLDivElement | null)[] }>({ original: [], translated: [] });
 
+  const { sizes, exact } = usePageSizes(pdf);
   const notes = useLiveQuery(() => db.notes.where('docId').equals(docId).toArray(), [docId]);
   const inks = useLiveQuery(() => db.inks.where('docId').equals(docId).toArray(), [docId]);
-  const searchMatches = useReader((s) => s.searchMatches);
-  const searchActiveIndex = useReader((s) => s.searchActiveIndex);
+  // 用笔写字时把页边还回来：批注多半写在那里
+  const { ready, common, boxes, measure, measureTranslated } = useMargins(pdf, crop && !drawing, inks, viewMode !== 'original');
+  const cols = viewMode === 'dual' ? 2 : 1;
 
-  const searchMatchesByPage = useMemo(() => {
-    const map = new Map<number, Array<{ match: PdfSearchMatch; globalIndex: number }>>();
+  const notesBy = useMemo(() => byPage<NoteRecord>(notes, (n) => noteLayer(n) === 'translated'), [notes]);
+  const inksBy = useMemo(() => byPage<InkStroke>(inks, (s) => inkStrokeLayer(s) === 'translated'), [inks]);
+  const hitsBy = useMemo(() => {
+    const m = new Map<number, { match: PdfSearchMatch; globalIndex: number }[]>();
     searchMatches.forEach((match, globalIndex) => {
-      const list = map.get(match.pageIndex);
+      const list = m.get(match.pageIndex);
       if (list) list.push({ match, globalIndex });
-      else map.set(match.pageIndex, [{ match, globalIndex }]);
+      else m.set(match.pageIndex, [{ match, globalIndex }]);
     });
-    return map;
+    return m;
   }, [searchMatches]);
 
-  const notesByLayer = useMemo(() => {
-    const original = new Map<number, NoteRecord[]>();
-    const translated = new Map<number, NoteRecord[]>();
-    if (notes) {
-      for (const n of notes) {
-        const m = noteLayer(n) === 'translated' ? translated : original;
-        const list = m.get(n.pageIndex);
-        if (list) list.push(n);
-        else m.set(n.pageIndex, [n]);
-      }
-    }
-    return { original, translated };
-  }, [notes]);
-
-  const inksByLayer = useMemo(() => {
-    const original = new Map<number, InkStroke[]>();
-    const translated = new Map<number, InkStroke[]>();
-    if (inks) {
-      for (const s of inks) {
-        const m = inkStrokeLayer(s) === 'translated' ? translated : original;
-        const list = m.get(s.pageIndex);
-        if (list) list.push(s);
-        else m.set(s.pageIndex, [s]);
-      }
-    }
-    return { original, translated };
-  }, [inks]);
-
-  // Single shared IntersectionObserver for all pages (avoids dozens of separate native observers on iPad)
-  const observerCallbacksRef = useRef<Map<Element, (v: boolean) => void>>(new Map());
-  const observerRef = useRef<IntersectionObserver | null>(null);
-  const observePage = useCallback((el: Element, cb: (v: boolean) => void) => {
-    let io = observerRef.current;
-    if (!io && containerRef.current) {
-      io = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) observerCallbacksRef.current.get(entry.target)?.(entry.isIntersecting);
-        },
-        { root: containerRef.current, rootMargin: viewerRootMargin() },
-      );
-      observerRef.current = io;
-    }
-    observerCallbacksRef.current.set(el, cb);
-    io?.observe(el);
+  // ---------- 哪些页快到眼前了：所有页共用一个观察器
+  const watching = useRef(new Map<Element, (near: boolean) => void>());
+  const watcher = useRef<IntersectionObserver | null>(null);
+  const observe = useCallback((el: Element, cb: (near: boolean) => void) => {
+    watcher.current ??= new IntersectionObserver((entries) => entries.forEach((e) => watching.current.get(e.target)?.(e.isIntersecting)), {
+      root: viewerRef.current,
+      rootMargin: viewerRootMargin(),
+    });
+    watching.current.set(el, cb);
+    watcher.current.observe(el);
     return () => {
-      observerCallbacksRef.current.delete(el);
-      io?.unobserve(el);
+      watching.current.delete(el);
+      watcher.current?.unobserve(el);
     };
   }, []);
-
   useEffect(
     () => () => {
-      observerRef.current?.disconnect();
-      observerRef.current = null;
-      observerCallbacksRef.current.clear();
+      watcher.current?.disconnect();
+      watcher.current = null;
     },
     [],
   );
+  const setOriginal = useCallback((i: number, el: HTMLDivElement | null) => void (sheets.current.original[i] = el), []);
+  const setTranslated = useCallback((i: number, el: HTMLDivElement | null) => void (sheets.current.translated[i] = el), []);
 
-  const registerOrigPage = useCallback((i: number, el: HTMLDivElement | null) => {
-    pageRefs.current[i] = el;
-  }, []);
-  const registerTransPage = useCallback((i: number, el: HTMLDivElement | null) => {
-    transPageRefs.current[i] = el;
-  }, []);
-
-  // ---- current page tracking (coalesced per animation frame)
-  const scrollRafRef = useRef(0);
-  useEffect(() => () => {
-    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
-  }, []);
-
-  const onScroll = useCallback(() => {
-    if (scrollRafRef.current) return;
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = 0;
-      const c = containerRef.current;
-      if (!c) return;
-      const probe = c.scrollTop + c.clientHeight * 0.35;
-      const refs = rowRefs.current;
-      let lo = 0;
-      let hi = refs.length - 1;
-      // binary search on offsetTop (pages are laid out vertically in order)
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        const el = refs[mid];
-        if (el && el.offsetTop <= probe) lo = mid;
-        else hi = mid - 1;
-      }
-      if (useReader.getState().currentPage !== lo) setCurrentPage(lo);
-    });
-  }, [setCurrentPage]);
-
-  // ---- keep the reading position stable when zooming
-  const anchorRef = useRef<{ page: number; frac: number } | null>(null);
-  // Capture the anchor synchronously when the scale changes (before React re-renders).
-  useEffect(
-    () =>
-      useReader.subscribe((st, prev) => {
-        if (st.scale === prev.scale) return;
-        const c = containerRef.current;
-        const el = rowRefs.current[st.currentPage];
-        if (c && el) anchorRef.current = { page: st.currentPage, frac: (c.scrollTop - el.offsetTop) / el.offsetHeight };
-      }),
-    [],
-  );
+  // ---------- 读到哪了
+  const boxNow = useRef(boxes);
   useLayoutEffect(() => {
-    const pagesEl = pagesElRef.current;
-    if (pagesEl) {
-      pagesEl.style.transform = '';
-      pagesEl.style.transformOrigin = '';
-      pagesEl.style.willChange = '';
+    boxNow.current = boxes;
+  });
+  const rowAt = useCallback((y: number) => {
+    let lo = 0;
+    let hi = rows.current.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((rows.current[mid]?.offsetTop ?? Infinity) <= y) lo = mid;
+      else hi = mid - 1;
     }
-    const a = anchorRef.current;
-    const c = containerRef.current;
-    const el = a && rowRefs.current[a.page];
-    if (a && c && el) c.scrollTop = el.offsetTop + a.frac * el.offsetHeight;
-    anchorRef.current = null;
-  }, [scale]);
-
-  // ---- programmatic scroll
-  useEffect(() => {
-    if (!scrollTarget || !sizesReady) return;
-    const c = containerRef.current;
-    const el = rowRefs.current[scrollTarget.pageIndex];
-    if (!c || !el) return;
-    const y = scrollTarget.y !== undefined ? scrollTarget.y * scale - c.clientHeight * 0.25 : -PAGE_GAP;
-    c.scrollTo({ top: el.offsetTop + Math.max(y, -PAGE_GAP), behavior: 'smooth' });
-  }, [scrollTarget, sizesReady]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ---- reactive fit-to-width sync (GPU live preview during drag + single crisp commit on release)
-  const previewOriginYRef = useRef<number | null>(null);
-  const prevSideResizingRef = useRef(false);
-
-  const clearPreviewTransform = useCallback(() => {
-    previewOriginYRef.current = null;
-    const pagesEl = pagesElRef.current;
-    if (!pagesEl) return;
-    pagesEl.style.transform = '';
-    pagesEl.style.transformOrigin = '';
-    pagesEl.style.willChange = '';
+    return lo;
   }, []);
 
-  const getFitScaleForWidth = useCallback(
-    (viewerWidth: number) => {
-      if (!sizes.length) return null;
-      const curPage = useReader.getState().currentPage;
-      const pageWidth = sizes[Math.min(curPage, sizes.length - 1)]?.w ?? sizes[0]?.w ?? 0;
-      return computeFitWidthScale({
-        viewerWidth,
-        pageWidth,
-        cols: viewMode === 'dual' ? 2 : 1,
-      });
+  /** 记住窗口里某个位置对着纸上的哪一点。不给坐标就用窗口顶上那一行。 */
+  const anchorAt = useCallback(
+    (point?: { x: number; y: number }): Anchor | null => {
+      const c = viewerRef.current;
+      if (!c) return null;
+      const top = point ? point.y - c.getBoundingClientRect().top : parseFloat(getComputedStyle(c).paddingTop);
+      const page = rowAt(c.scrollTop + top);
+      const row = rows.current[page];
+      if (!row?.offsetHeight) return null;
+      const box = boxNow.current[page];
+      const y = box.y + ((c.scrollTop + top - row.offsetTop) / row.offsetHeight) * box.h;
+      if (!point) return { page, col: 0, x: null, y, left: 0, top };
+      const sides = [...row.children].map((el) => el.getBoundingClientRect());
+      const col = sides.length > 1 && point.x > sides[0].right ? 1 : 0;
+      return { page, col, x: (point.x - sides[col].left) / sides[col].width, y, left: point.x - c.getBoundingClientRect().left, top };
     },
-    [sizes, viewMode],
+    [rowAt],
   );
+  const reading = useRef<Anchor | null>(null);
+  const held = useRef<Anchor | null>(null);
+  /** 正在滑去的地方，和还差多远 */
+  const glide = useRef<{ top: number; left: number } | null>(null);
 
-  const applyPreviewTransform = useCallback(
-    (viewerWidth: number) => {
-      const c = containerRef.current;
-      const pagesEl = pagesElRef.current;
-      if (!c || !pagesEl || viewerWidth <= 100) return;
-      const targetScale = getFitScaleForWidth(viewerWidth);
-      if (targetScale === null) return;
-      if (previewOriginYRef.current === null) {
-        previewOriginYRef.current = c.scrollTop + c.clientHeight * 0.25;
+  const raf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  const onScroll = useCallback(() => {
+    if (useReader.getState().selection) setSelection(null);
+    raf.current ||= requestAnimationFrame(() => {
+      raf.current = 0;
+      const c = viewerRef.current;
+      // 切去文库以后量不到东西，读到哪了还照原来的
+      if (!c?.clientHeight) return;
+      const page = rowAt(c.scrollTop + c.clientHeight * 0.35);
+      if (useReader.getState().currentPage !== page) setCurrentPage(page);
+      // 滑过去的路上，“在看的地方”一直算是要去的那里。离它反而远了，就是读的人自己在滚
+      const g = glide.current;
+      const left = g ? Math.abs(g.top - c.scrollTop) : 0;
+      if (g && left > 1 && left <= g.left) g.left = left;
+      else {
+        glide.current = null;
+        reading.current = anchorAt();
       }
-      const css = computeFitPreviewTransform({
-        currentScale: useReader.getState().scale,
-        targetScale,
-        viewerWidth,
-        pagesWidth: pagesEl.offsetWidth,
-        scrollLeft: c.scrollLeft,
-        originY: previewOriginYRef.current,
-      });
-      if (!css) return;
-      pagesEl.style.willChange = 'transform';
-      pagesEl.style.transformOrigin = css.transformOrigin;
-      pagesEl.style.transform = css.transform;
-    },
-    [getFitScaleForWidth],
-  );
-
-  const syncFitWidth = useCallback(() => {
-    const c = containerRef.current;
-    if (!c || c.clientWidth <= 100 || !sizes.length) return;
-    const next = getFitScaleForWidth(c.clientWidth);
-    if (next !== null && Math.abs(next - useReader.getState().scale) >= 0.01) {
-      previewOriginYRef.current = null;
-      applyFitScale(next);
-    } else {
-      clearPreviewTransform();
-    }
-  }, [sizes.length, getFitScaleForWidth, applyFitScale, clearPreviewTransform]);
-
-  useEffect(() => {
-    if (fitWidth && sizes.length > 0 && !useReader.getState().sideResizing) {
-      syncFitWidth();
-    }
-    if (!fitWidth) {
-      clearPreviewTransform();
-    }
-  }, [fitWidth, docId, viewMode, sizes, sizesReady, syncFitWidth, clearPreviewTransform]);
-
-  // Snap crisply on the next frame when outline or right side panel is toggled.
-  useEffect(() => {
-    if (!fitWidth || !sizes.length || sideResizing) return;
-    const raf = requestAnimationFrame(() => {
-      if (useReader.getState().fitWidth && !useReader.getState().sideResizing) syncFitWidth();
     });
-    return () => cancelAnimationFrame(raf);
-  }, [outlineOpen, sideOpen, fitWidth, sizes.length, sideResizing, syncFitWidth]);
+  }, [rowAt, anchorAt, setCurrentPage, setSelection]);
 
-  // Commit once when SidePanel drag finishes (true -> false).
-  useEffect(() => {
-    const wasResizing = prevSideResizingRef.current;
-    prevSideResizingRef.current = sideResizing;
-    if (wasResizing && !sideResizing) {
-      previewOriginYRef.current = null;
-      if (useReader.getState().fitWidth) syncFitWidth();
-      else clearPreviewTransform();
-    }
-  }, [sideResizing, syncFitWidth, clearPreviewTransform]);
+  const clearPreview = useCallback(() => {
+    const el = pagesRef.current;
+    if (!el) return;
+    el.style.transform = el.style.transformOrigin = el.style.willChange = '';
+  }, []);
 
-  useEffect(() => {
-    const c = containerRef.current;
-    if (!c) return;
-    let lastWidth = c.clientWidth;
-    let raf = 0;
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      if (!useReader.getState().fitWidth) return;
-      const w = c.clientWidth;
-      if (w <= 100 || Math.abs(w - lastWidth) <= 1) return;
-      lastWidth = w;
-      if (!raf) {
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          if (!useReader.getState().fitWidth) return;
-          applyPreviewTransform(c.clientWidth);
-        });
-      }
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-      // During SidePanel drag, commit strictly on pointerup (sideResizing -> false) to keep drag 60fps.
-      if (!useReader.getState().sideResizing) {
-        settleTimer = setTimeout(() => {
-          settleTimer = null;
-          if (useReader.getState().fitWidth && !useReader.getState().sideResizing) {
-            syncFitWidth();
-          }
-        }, 160);
-      }
-    };
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(schedule);
-      ro.observe(c);
-    } else {
-      window.addEventListener('resize', schedule);
-    }
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      if (settleTimer) clearTimeout(settleTimer);
-      if (ro) ro.disconnect();
-      else window.removeEventListener('resize', schedule);
-    };
-  }, [applyPreviewTransform, syncFitWidth]);
+  const scrollTopFor = useCallback((c: HTMLElement, row: HTMLElement, a: Anchor) => {
+    const box = boxNow.current[a.page];
+    const top = row.offsetTop + ((a.y - box.y) / box.h) * row.offsetHeight - a.top;
+    return Math.max(0, Math.min(top, c.scrollHeight - c.clientHeight));
+  }, []);
 
-  // ---- fit the width when the view mode changes (and on first open on iPad / narrow screens)
-  const fitted = useRef('');
-  useEffect(() => {
-    const c = containerRef.current;
-    const key = `${docId}:${viewMode}`;
-    if (!c || !sizesReady || fitted.current === key) return;
-    const first = !fitted.current.startsWith(`${docId}:`);
-    fitted.current = key;
-    if (useReader.getState().fitWidth) return;
-    const maxW = Math.max(...sizes.map((s) => s.w));
-    const cols: 1 | 2 = viewMode === 'dual' ? 2 : 1;
-    const next = computeFitWidthScale({
-      viewerWidth: c.clientWidth,
-      pageWidth: maxW,
-      cols,
-      maxScale: cols === 2 ? undefined : 1.3,
-    });
-    if (next === null) return;
-    if (first && viewMode === 'original') {
-      // On desktop keep the user's zoom; on iPad portrait / Split View auto-fit so pages don't clip horizontally
-      if (c.clientWidth < 860 && next > 0.5) applyFitScale(next);
+  /** 把刚才在看的地方放回原处。正滑着的，接着往新的位置滑 */
+  const putBack = useCallback(() => {
+    const c = viewerRef.current;
+    const a = held.current ?? reading.current;
+    held.current = null;
+    const row = a && rows.current[a.page];
+    if (!c || !a || !row) return;
+    const top = scrollTopFor(c, row, a);
+    if (glide.current) {
+      glide.current = { top, left: Math.abs(top - c.scrollTop) };
+      c.scrollTo({ top, behavior: 'smooth' });
       return;
     }
-    applyFitScale(next);
-  }, [viewMode, sizesReady, sizes, docId, applyFitScale]);
+    c.scrollTop = top;
+    const side = row.children[a.col]?.getBoundingClientRect();
+    if (a.x !== null && side) c.scrollLeft += side.left + a.x * side.width - c.getBoundingClientRect().left - a.left;
+  }, [scrollTopFor]);
 
-  // ---- ctrl + wheel zoom & iPadOS two-finger pinch-to-zoom
+  // 缩放、单双栏、每页露出来的范围，排版一变就放回去
+  useLayoutEffect(() => {
+    clearPreview();
+    putBack();
+  }, [scale, viewMode, boxes, exact, clearPreview, putBack]);
+
+  // ---------- 缩放跟着窗口宽度走。宽度在变的时候只用变换预览，停下来再重画一次，字始终清楚
+  const fitScale = useCallback(
+    (width: number) => {
+      const size = sizes[Math.min(useReader.getState().currentPage, sizes.length - 1)];
+      return size && fit !== 'off' ? computeFitWidthScale({ width, pageWidth: size.w * common.w, cols, maxScale: fit === 'auto' ? COMFORT_SCALE : undefined }) : null;
+    },
+    [sizes, common.w, cols, fit],
+  );
+  const freeWidth = useCallback(() => {
+    const c = viewerRef.current;
+    if (!c) return 0;
+    const cs = getComputedStyle(c);
+    return c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  }, []);
+  const commitFit = useCallback(() => {
+    const next = fitScale(freeWidth());
+    if (next !== null && Math.abs(next - useReader.getState().scale) >= 0.01) applyFitScale(next);
+    else clearPreview();
+  }, [fitScale, freeWidth, applyFitScale, clearPreview]);
+  const previewFit = useCallback(() => {
+    const c = viewerRef.current;
+    const el = pagesRef.current;
+    const width = freeWidth();
+    const target = fitScale(width);
+    if (!c || !el || target === null) return;
+    const css = computeFitPreviewTransform({
+      currentScale: useReader.getState().scale,
+      targetScale: target,
+      viewerWidth: width,
+      pagesWidth: el.offsetWidth,
+      scrollLeft: c.scrollLeft,
+      originY: c.scrollTop,
+    });
+    if (css) Object.assign(el.style, css, { willChange: 'transform' });
+  }, [fitScale, freeWidth]);
+
   useEffect(() => {
-    const c = containerRef.current;
+    setSelection(null);
+  }, [scale, viewMode, setSelection]);
+
+  const panels = `${outlineOpen}:${sideOpen}`;
+  const lastPanels = useRef(panels);
+  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const live = useRef({ commitFit, previewFit });
+  useLayoutEffect(() => {
+    live.current = { commitFit, previewFit };
+  });
+  useLayoutEffect(() => {
+    if (!sizes.length || !ready) return;
+    const moving = lastPanels.current !== panels && animated;
+    lastPanels.current = panels;
+    if (!moving) {
+      if (!useReader.getState().sideResizing) commitFit();
+      return;
+    }
+    // 面板正在滑开或收起：先预览，等它停下（下面的 ResizeObserver）再定。没有带来宽度变化的，到时间也定一次
+    previewFit();
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => live.current.commitFit(), parseFloat(useTheme.getState().vars['--t-3']) + 80);
+  }, [panels, ready, sizes, commitFit, previewFit, animated]);
+
+  // 从文库切回来：藏着的时候量不到宽度，露面前就定好大小和位置
+  useLayoutEffect(() => {
+    if (!visible) return;
+    live.current.commitFit();
+    putBack();
+  }, [visible, putBack]);
+
+  // 焦点放到论文上，空格、方向键、翻页键直接能翻。正在打字、正用键盘挑东西的不抢
+  useEffect(() => {
+    const el = document.activeElement;
+    if (visible && (immersed || !el?.getClientRects().length || !el.matches(':focus-visible'))) viewerRef.current?.focus({ preventScroll: true });
+  }, [visible, immersed]);
+
+  useEffect(() => {
+    if (!sideResizing) live.current.commitFit();
+  }, [sideResizing]);
+
+  useEffect(() => {
+    const c = viewerRef.current;
     if (!c) return;
+    let last = freeWidth();
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      const width = freeWidth();
+      if (Math.abs(width - last) <= 1) return;
+      const shown = last > 0;
+      last = width;
+      // 页面居中的位置变了，浮在字上面的工具条对不上了
+      setSelection(null);
+      if (!shown || useReader.getState().fit === 'off') return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => live.current.previewFit());
+      clearTimeout(settle.current);
+      if (!useReader.getState().sideResizing) settle.current = setTimeout(() => live.current.commitFit(), 110);
+    });
+    ro.observe(c);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(settle.current);
+    };
+  }, [freeWidth, setSelection]);
+
+  // ---------- 手动缩放：Ctrl/Cmd + 滚轮、触控板和触屏的双指捏合，都以手指所在的地方为中心
+  useEffect(() => {
+    const c = viewerRef.current;
+    if (!c) return;
+    let start = 0;
+    let factor = 1;
+    let center = { x: 0, y: 0 };
+    let frame = 0;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    let fingers = 0;
+
+    const begin = (x: number, y: number) => {
+      start = useReader.getState().scale;
+      factor = 1;
+      center = { x, y };
+      held.current = anchorAt(center);
+    };
+    const show = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        const el = pagesRef.current;
+        if (!el || !start) return;
+        if (!el.style.transform) {
+          const r = el.getBoundingClientRect();
+          el.style.transformOrigin = `${center.x - r.left}px ${center.y - r.top}px`;
+          el.style.willChange = 'transform';
+        }
+        el.style.transform = `scale(${clampReaderScale(start * factor) / start})`;
+      });
+    };
+    const end = () => {
+      const next = clampReaderScale(start * factor);
+      start = 0;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (Math.abs(next - useReader.getState().scale) >= 0.01) setScale(next);
+      else {
+        held.current = null;
+        clearPreview();
+      }
+    };
+
     const onWheel = (e: WheelEvent) => {
+      glide.current = null;
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const s = useReader.getState().scale;
-      setScale(s * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+      if (!start) begin(e.clientX, e.clientY);
+      const px = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
+      factor *= Math.exp(-Math.max(-60, Math.min(60, px)) * 0.006);
+      show();
+      clearTimeout(idle);
+      idle = setTimeout(end, 140);
     };
-    let pinchActive = false;
-    let pinchStartDist = 0;
-    let pinchStartScale = 1;
-    let pinchRaf = 0;
-    let pendingScale = 0;
-    let pinchOrigin = '50% 50%';
-    const distOf = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        pinchActive = true;
-        pinchStartDist = distOf(e.touches);
-        pinchStartScale = useReader.getState().scale;
-        pendingScale = pinchStartScale;
-        const el = pagesElRef.current;
-        if (el) {
-          const r = el.getBoundingClientRect();
-          const ox = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left;
-          const oy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
-          pinchOrigin = `${ox.toFixed(1)}px ${oy.toFixed(1)}px`;
-        }
-      }
+      glide.current = null;
+      if (e.touches.length !== 2) return;
+      fingers = spread(e.touches);
+      begin((e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (!pinchActive || e.touches.length !== 2 || !pinchStartDist) return;
+      if (!fingers || e.touches.length !== 2) return;
       e.preventDefault();
-      const ratio = distOf(e.touches) / pinchStartDist;
-      pendingScale = Math.max(0.5, Math.min(3, pinchStartScale * ratio));
-      if (!pinchRaf) {
-        pinchRaf = requestAnimationFrame(() => {
-          pinchRaf = 0;
-          const el = pagesElRef.current;
-          if (!el || !pinchActive) return;
-          el.style.transformOrigin = pinchOrigin;
-          el.style.willChange = 'transform';
-          el.style.transform = `scale(${pendingScale / pinchStartScale})`;
-        });
-      }
+      factor = spread(e.touches) / fingers;
+      show();
     };
     const onTouchEnd = (e: TouchEvent) => {
-      if (!pinchActive || e.touches.length >= 2) return;
-      pinchActive = false;
-      pinchStartDist = 0;
-      if (pinchRaf) {
-        cancelAnimationFrame(pinchRaf);
-        pinchRaf = 0;
-      }
-      if (Math.abs(pendingScale - pinchStartScale) > 0.005) {
-        setScale(pendingScale);
-      } else if (pagesElRef.current) {
-        pagesElRef.current.style.transform = '';
-        pagesElRef.current.style.transformOrigin = '';
-        pagesElRef.current.style.willChange = '';
-      }
+      if (!fingers || e.touches.length >= 2) return;
+      fingers = 0;
+      end();
     };
     c.addEventListener('wheel', onWheel, { passive: false });
     c.addEventListener('touchstart', onTouchStart, { passive: true });
@@ -480,623 +422,103 @@ export function PdfView() {
       c.removeEventListener('touchmove', onTouchMove);
       c.removeEventListener('touchend', onTouchEnd);
       c.removeEventListener('touchcancel', onTouchEnd);
-      if (pinchRaf) cancelAnimationFrame(pinchRaf);
+      cancelAnimationFrame(frame);
+      clearTimeout(idle);
     };
-  }, [setScale]);
+  }, [anchorAt, setScale, clearPreview]);
 
-  // ---- text selection → floating toolbar (mouse + iPadOS touch / Apple Pencil selectionchange)
-  const readSelection = useCallback(
-    (triggerAuto = true) => {
-      const st = useReader.getState();
-      if (st.inkTool !== 'none' || st.cropMode) return;
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-        setSelection(null);
-        if (triggerAuto && useReader.getState().pinnedSelection) useReader.getState().setPinnedSelection(null);
-        return;
-      }
-      // Only handle selections inside this PDF viewer
-      const anchorNode = sel.anchorNode;
-      if (!containerRef.current || !anchorNode || !containerRef.current.contains(anchorNode)) return;
-      const text = cleanSelectedText(sel.toString());
-      if (!text) {
-        setSelection(null);
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      const clientRects = [...range.getClientRects()];
-      const origBoxes = pageRefs.current.map((el) => (el?.isConnected ? el.getBoundingClientRect() : null));
-      const transBoxes = transPageRefs.current.map((el) => (el?.isConnected ? el.getBoundingClientRect() : null));
-      const target = resolveSelectionTarget(clientRects, origBoxes, transBoxes);
-      if (!target) {
-        setSelection(null);
-        return;
-      }
-      const { pageIndex, layer, rects: merged, multiPage } = target;
-      const box = range.getBoundingClientRect();
-      setSelection({
-        text,
-        pageIndex,
-        layer,
-        rects: merged,
-        multiPage,
-        anchor: { x: box.left + box.width / 2, y: box.top, bottom: box.bottom },
-      });
-      if (triggerAuto && useSettings.getState().selectionAction === 'auto-translate') {
-        useReader.getState().startJob(text, 'translate', pageIndex, merged, layer);
-      }
-    },
-    [setSelection],
-  );
+  // ---------- 跳到某页、某处
+  const placed = useRef(false);
+  useEffect(() => {
+    const c = viewerRef.current;
+    const row = scrollTarget && rows.current[scrollTarget.pageIndex];
+    if (!c || !row || !exact || !ready) return;
+    const { pageIndex, y } = scrollTarget;
+    const inset = parseFloat(getComputedStyle(c).paddingTop);
+    const box = boxNow.current[pageIndex];
+    // 指定了某一行，就让它停在窗口上面四分之一的地方；只说第几页，就从页头开始
+    const at: Anchor =
+      y === undefined ? { page: pageIndex, col: 0, x: null, y: box.y, left: 0, top: inset } : { page: pageIndex, col: 0, x: null, y: Math.max(box.y, y / sizes[pageIndex].h), left: 0, top: c.clientHeight * 0.25 };
+    const top = scrollTopFor(c, row, at);
+    const away = top - c.scrollTop;
+    reading.current = at;
+    const smooth = animated && placed.current;
+    placed.current = c.clientHeight > 0;
+    // 很远的地方先跳到附近再滑过去，不把中间几十页都滚一遍
+    if (smooth && Math.abs(away) > c.clientHeight * 3) c.scrollTop = top - Math.sign(away) * c.clientHeight;
+    glide.current = smooth ? { top, left: Math.abs(top - c.scrollTop) } : null;
+    c.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+  }, [scrollTarget, exact, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onMouseUp = useCallback(() => {
-    setTimeout(() => readSelection(true), 10);
-  }, [readSelection]);
+  // ---------- 选中文字 → 浮出工具条
+  const readSelection = useCallback(() => {
+    const st = useReader.getState();
+    if (st.inkTool !== 'none' || st.cropMode) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelection(null);
+      if (st.pinnedSelection) st.setPinnedSelection(null);
+      return;
+    }
+    if (!sel.anchorNode || !viewerRef.current?.contains(sel.anchorNode)) return;
+    const text = cleanSelectedText(sel.toString());
+    const range = sel.getRangeAt(0);
+    const rectOf = (el: HTMLDivElement | null) => (el?.isConnected ? el.getBoundingClientRect() : null);
+    const target = text ? resolveSelectionTarget([...range.getClientRects()], sheets.current.original.map(rectOf), sheets.current.translated.map(rectOf)) : null;
+    if (!target) {
+      setSelection(null);
+      return;
+    }
+    const { pageIndex, layer, rects, multiPage } = target;
+    const box = range.getBoundingClientRect();
+    setSelection({ text, pageIndex, layer, rects, multiPage, anchor: { x: box.left + box.width / 2, y: box.top, bottom: box.bottom } });
+    if (useSettings.getState().selectionAction === 'auto-translate') st.startJob(text, 'translate', pageIndex, rects, layer);
+  }, [setSelection]);
 
-  // iPadOS / iOS Safari updates text selection via touch handles without firing mouseup
+  // 触屏上拖选区两头的把手不会触发 mouseup，只能听 selectionchange
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const onSelChange = () => {
-      if (!window.matchMedia?.('(pointer: coarse)').matches) return;
+    const onChange = () => {
+      if (!window.matchMedia('(pointer: coarse)').matches) return;
       clearTimeout(timer);
-      timer = setTimeout(() => readSelection(true), 220);
+      timer = setTimeout(readSelection, 220);
     };
-    document.addEventListener('selectionchange', onSelChange);
+    document.addEventListener('selectionchange', onChange);
     return () => {
       clearTimeout(timer);
-      document.removeEventListener('selectionchange', onSelChange);
+      document.removeEventListener('selectionchange', onChange);
     };
   }, [readSelection]);
 
   return (
-    <div
-      className={`viewer${fitWidth && sideResizing ? ' resizing-fit' : ''}`}
-      ref={containerRef}
-      onScroll={() => {
-        onScroll();
-        if (useReader.getState().selection) setSelection(null);
-      }}
-      onMouseUp={() => {
-        onMouseUp();
-      }}
-      onTouchEnd={() => {
-        const sel = window.getSelection();
-        if (sel && !sel.isCollapsed) setTimeout(() => readSelection(true), 120);
-      }}
-    >
-      <div className="pages" ref={pagesElRef}>
-        {sizes.map((sz, i) => (
-          <div
-            key={i}
-            className="page-row"
-            ref={(el) => {
-              rowRefs.current[i] = el;
-            }}
-          >
-            {viewMode !== 'translated' && (
-              <PageView
-                onRef={registerOrigPage}
-                observePage={observePage}
-                index={i}
-                size={sz}
-                scale={scale}
-                pdf={pdf}
-                docId={docId}
-                notes={notesByLayer.original.get(i) ?? EMPTY_NOTES}
-                inks={inksByLayer.original.get(i) ?? EMPTY_INKS}
-                searchHits={searchMatchesByPage.get(i)}
-                activeSearchIndex={searchActiveIndex}
-              />
-            )}
-            {viewMode !== 'original' && (
-              <TransPageView
-                onRef={registerTransPage}
-                observePage={observePage}
-                index={i}
-                size={sz}
-                scale={scale}
-                pdf={pdf}
-                docId={docId}
-                notes={notesByLayer.translated.get(i) ?? EMPTY_NOTES}
-                inks={inksByLayer.translated.get(i) ?? EMPTY_INKS}
-              />
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-interface PageProps {
-  index: number;
-  size: Size;
-  scale: number;
-  pdf: PDFDocumentProxy;
-  docId: string;
-  observePage: (el: Element, cb: (v: boolean) => void) => () => void;
-  onRef: (index: number, el: HTMLDivElement | null) => void;
-  notes?: NoteRecord[];
-  inks?: InkStroke[];
-  searchHits?: Array<{ match: PdfSearchMatch; globalIndex: number }>;
-  activeSearchIndex?: number;
-}
-
-const PageView = memo(function PageView({ index, size, scale, pdf, docId, observePage, onRef, notes, inks, searchHits, activeSearchIndex }: PageProps) {
-  const holderRef = useRef<HTMLDivElement | null>(null);
-  const canvasHolder = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [rendered, setRendered] = useState(false);
-  const w = Math.floor(size.w * scale);
-  const h = Math.floor(size.h * scale);
-
-  useEffect(() => {
-    const el = holderRef.current;
-    if (!el) return;
-    return observePage(el, (v) => {
-      setVisible(v);
-      if (!v) setRendered(false);
-    });
-  }, [observePage]);
-
-  useEffect(() => {
-    if (!visible) {
-      releaseCanvasHolder(canvasHolder.current);
-      textRef.current?.replaceChildren();
-      // let pdf.js drop operator lists / page-local objects for evicted pages
-      pdf.getPage(index + 1).then((pg) => pg.cleanup()).catch(() => {});
-      return;
-    }
-    let cancelled = false;
-    let canvas: HTMLCanvasElement | null = null;
-    let mounted = false;
-    let renderTask: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['render']> | null = null;
-    let textLayer: InstanceType<typeof pdfjs.TextLayer> | null = null;
-    let unregisterTextLayer: (() => void) | null = null;
-    let tlTimer: ReturnType<typeof setTimeout> | null = null;
-    (async () => {
-      const page = await pdf.getPage(index + 1);
-      if (cancelled) return;
-      const vp = page.getViewport({ scale });
-      const dpr = computeCanvasDpr(vp.width, vp.height);
-      const nextCanvas = document.createElement('canvas');
-      canvas = nextCanvas;
-      nextCanvas.className = 'page-canvas';
-      nextCanvas.width = Math.floor(vp.width * dpr);
-      nextCanvas.height = Math.floor(vp.height * dpr);
-      renderTask = page.render({
-        canvas: nextCanvas,
-        viewport: vp,
-        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      });
-      try {
-        await renderTask.promise;
-      } catch (e) {
-        if ((e as Error)?.name === 'RenderingCancelledException') return;
-        throw e;
-      }
-      if (cancelled) return;
-      const holder = canvasHolder.current;
-      if (!holder) return;
-      releaseCanvasHolder(holder);
-      holder.append(nextCanvas); // swap only when ready → no flash on zoom, old backing store freed right away
-      mounted = true;
-      setRendered(true);
-
-      const tl = textRef.current;
-      if (!tl) return;
-      await new Promise<void>((r) => {
-        tlTimer = setTimeout(r, 60);
-      });
-      tlTimer = null;
-      if (cancelled) return;
-      const fresh = document.createElement('div');
-      fresh.className = 'textLayer';
-      textLayer = new pdfjs.TextLayer({
-        textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
-        container: fresh,
-        viewport: vp,
-      });
-      await textLayer.render();
-      if (cancelled) return;
-      const end = document.createElement('div');
-      end.className = 'endOfContent';
-      fresh.append(end);
-      // keep pdf.js' element (it carries data-main-rotation + sizing styles)
-      tl.replaceChildren(fresh);
-      unregisterTextLayer = registerPdfTextLayer(fresh, end);
-    })().catch((e) => !cancelled && console.error('render page', index, e));
-    return () => {
-      cancelled = true;
-      if (tlTimer) clearTimeout(tlTimer);
-      unregisterTextLayer?.();
-      renderTask?.cancel();
-      textLayer?.cancel();
-      if (canvas && !mounted) canvas.width = canvas.height = 0;
-    };
-  }, [visible, scale, pdf, index]);
-
-  const setRefs = useCallback(
-    (el: HTMLDivElement | null) => {
-      holderRef.current = el;
-      onRef(index, el);
-    },
-    [onRef, index],
-  );
-
-  return (
-    <div
-      ref={setRefs}
-      className="page"
-      data-page={index}
-      style={
-        {
-          width: w,
-          height: h,
-          '--total-scale-factor': scale,
-          '--scale-factor': scale,
-          '--scale-round-x': '1px',
-          '--scale-round-y': '1px',
-        } as React.CSSProperties
-      }
-    >
-      <div ref={canvasHolder} />
-      {!rendered && <div className="page-loading">{index + 1}</div>}
-      {notes && notes.length > 0 && (
-        <div className="hl-layer">
-          {notes.flatMap((n) =>
-            n.rects.map((r, j) => (
-              <div
-                key={`${n.id}-${j}`}
-                className={`hl ${n.color}`}
-                style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
-              />
-            )),
-          )}
-        </div>
-      )}
-      <PinnedSelectionLayer index={index} layer="original" />
-      {searchHits && searchHits.length > 0 && (
-        <div className="hl-layer search-hl-layer">
-          {searchHits.flatMap(({ match, globalIndex }) =>
-            match.rects.map((r, j) => (
-              <div
-                key={`sh-${match.id}-${j}`}
-                className={`hl search-hit${globalIndex === activeSearchIndex ? ' active' : ''}`}
-                style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
-              />
-            )),
-          )}
-        </div>
-      )}
-      <div ref={textRef} />
-      <InkLayer docId={docId} pageIndex={index} layer="original" width={w} height={h} scale={scale} strokes={inks} />
-      <ErrorBoundary fallbackTitle="框选层异常" onReset={() => useReader.getState().setCropMode(false)}>
-        <CropLayer pdf={pdf} pageIndex={index} layer="original" canvasHolderRef={canvasHolder} />
-      </ErrorBoundary>
-      {visible && <ParagraphLayer pdf={pdf} docId={docId} index={index} scale={scale} />}
-    </div>
-  );
-});
-
-/** Keeps the selected text visibly highlighted on the PDF while reading its translation / explanation / chat reply. */
-function PinnedSelectionLayer({ index, layer }: { index: number; layer: InkTarget }) {
-  const pin = useReader((s) =>
-    s.pinnedSelection?.pageIndex === index && (s.pinnedSelection.layer ?? 'original') === layer ? s.pinnedSelection : null,
-  );
-  if (!pin?.rects.length) return null;
-  return (
-    <div className="hl-layer sel-pin-layer">
-      {pin.rects.map((r, j) => (
-        <div
-          key={j}
-          className="hl sel-pin"
-          style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** Focus outline for the paragraph hovered in the panel. */
-function ParagraphLayer({ pdf, docId, index, scale }: { pdf: PDFDocumentProxy; docId: string; index: number; scale: number }) {
-  const focus = useReader((s) => (s.focusParagraph?.pageIndex === index ? s.focusParagraph.id : null));
-  const [paras, setParas] = useState<Paragraph[] | null>(null);
-
-  useEffect(() => {
-    if (!focus || paras) return;
-    let off = false;
-    pageParagraphs(index).then(
-      (p) => !off && setParas(p),
-      (e) => console.error('paragraphs', index, e),
-    );
-    return () => {
-      off = true;
-    };
-  }, [focus, paras, pdf, docId, index]);
-
-  const focused = focus && paras ? paras.find((p) => p.id === focus) : undefined;
-  if (!focused) return null;
-  return (
-    <div className="para-layer">
+    <>
       <div
-        className="para-box"
-        style={{
-          left: focused.bbox.x * scale - 3,
-          top: focused.bbox.y * scale - 3,
-          width: focused.bbox.w * scale + 6,
-          height: focused.bbox.h * scale + 6,
+        ref={viewerRef}
+        className="viewer"
+        tabIndex={-1}
+        data-ready={ready || undefined}
+        onScroll={onScroll}
+        onMouseUp={() => setTimeout(readSelection, 10)}
+        onTouchEnd={() => {
+          if (!window.getSelection()?.isCollapsed) setTimeout(readSelection, 120);
         }}
-      />
-    </div>
+      >
+        <div className="pages" ref={pagesRef}>
+          {sizes.map((size, i) => {
+            const hits = hitsBy.get(i);
+            const shared = { index: i, size, box: boxes[i], scale, pdf, docId, figures, observe, onNear: measure };
+            return (
+              <div key={i} className="page-row" ref={(el) => void (rows.current[i] = el)}>
+                {viewMode !== 'translated' && <PageView {...shared} onRef={setOriginal} notes={notesBy.original.get(i)} inks={inksBy.original.get(i)} hits={hits} activeHit={hits && activeHit} />}
+                {viewMode !== 'original' && <TransPageView {...shared} onRef={setTranslated} onLoaded={measureTranslated} notes={notesBy.translated.get(i)} inks={inksBy.translated.get(i)} />}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {pager && <Pager viewer={viewerRef} pages={sizes.length} />}
+    </>
   );
 }
 
-type PageProxy = Awaited<ReturnType<PDFDocumentProxy['getPage']>>;
-
-/** Render a pdf.js page (canvas + selectable text layer) into the given holders. Returns a canceller. */
-function drawPage(page: PageProxy, scale: number, canvasHolder: HTMLElement, textHolder: HTMLElement | null, onDone: () => void): () => void {
-  let cancelled = false;
-  let mounted = false;
-  const vp = page.getViewport({ scale });
-  const dpr = computeCanvasDpr(vp.width, vp.height);
-  const canvas = document.createElement('canvas');
-  canvas.className = 'page-canvas';
-  canvas.width = Math.floor(vp.width * dpr);
-  canvas.height = Math.floor(vp.height * dpr);
-  const task = page.render({ canvas, viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
-  let textLayer: InstanceType<typeof pdfjs.TextLayer> | null = null;
-  let unregisterTextLayer: (() => void) | null = null;
-  let tlTimer: ReturnType<typeof setTimeout> | null = null;
-  (async () => {
-    try {
-      await task.promise;
-    } catch (e) {
-      if ((e as Error)?.name === 'RenderingCancelledException') return;
-      throw e;
-    }
-    if (cancelled) return;
-    releaseCanvasHolder(canvasHolder);
-    canvasHolder.append(canvas);
-    mounted = true;
-    onDone();
-    if (!textHolder) return;
-    await new Promise<void>((r) => {
-      tlTimer = setTimeout(r, 60);
-    });
-    tlTimer = null;
-    if (cancelled) return;
-    const fresh = document.createElement('div');
-    fresh.className = 'textLayer';
-    textLayer = new pdfjs.TextLayer({
-      textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
-      container: fresh,
-      viewport: vp,
-    });
-    await textLayer.render();
-    if (cancelled) return;
-    const end = document.createElement('div');
-    end.className = 'endOfContent';
-    fresh.append(end);
-    textHolder.replaceChildren(fresh);
-    unregisterTextLayer = registerPdfTextLayer(fresh, end);
-  })().catch((e) => !cancelled && console.error('draw page', e));
-  return () => {
-    cancelled = true;
-    if (tlTimer) clearTimeout(tlTimer);
-    unregisterTextLayer?.();
-    task.cancel();
-    textLayer?.cancel();
-    if (!mounted) canvas.width = canvas.height = 0;
-  };
-}
-
-/** The translated counterpart of a page (双栏 / 译文 views). */
-const TransPageView = memo(function TransPageView({
-  index,
-  size,
-  scale,
-  pdf,
-  docId,
-  observePage,
-  onRef,
-  notes,
-  inks,
-}: PageProps) {
-  const holderRef = useRef<HTMLDivElement | null>(null);
-  const canvasHolder = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [renderedSource, setRenderedSource] = useState<Uint8Array | 'original' | null>(null);
-  const [transPage, setTransPage] = useState<PageProxy | null>(null);
-  const st = useReader((s) => s.pageStates[index]);
-  const running = useReader((s) => s.fullTextRunning);
-  const paused = useReader((s) => s.fullTextPaused);
-  const transVersion = useReader((s) => s.transVersion);
-  const hydrateRef = useRef<{ version: number; status: 'idle' | 'loading' | 'done' }>({ version: -1, status: 'idle' });
-  const w = Math.floor(size.w * scale);
-  const h = Math.floor(size.h * scale);
-  const showOriginal = st?.status === 'skipped';
-  const bytes = st?.status === 'done' ? st.bytes : undefined;
-  const activeTransPage = visible && bytes ? transPage : null;
-  const rendered = visible && ((showOriginal && renderedSource === 'original') || (!!bytes && renderedSource === bytes));
-
-  useEffect(() => {
-    const el = holderRef.current;
-    if (!el) return;
-    return observePage(el, (v) => {
-      setVisible(v);
-      if (!v) {
-        setTransPage(null);
-        setRenderedSource(null);
-      }
-    });
-  }, [observePage]);
-
-  // Show cached translations without any API call; only mark complete after hydration succeeds.
-  useEffect(() => {
-    if (!visible || st) return;
-    if (hydrateRef.current.version !== transVersion) {
-      hydrateRef.current = { version: transVersion, status: 'idle' };
-    }
-    if (hydrateRef.current.status !== 'idle') return;
-    hydrateRef.current.status = 'loading';
-    const ver = transVersion;
-    void hydratePageFromCache(index).then(
-      () => {
-        if (hydrateRef.current.version === ver) hydrateRef.current.status = 'done';
-      },
-      (e) => {
-        console.error('hydrate page', index, e);
-        if (hydrateRef.current.version === ver) hydrateRef.current.status = 'idle';
-      },
-    );
-  }, [visible, st, transVersion, index]);
-
-  // Rebuild LRU-evicted translated page bytes seamlessly from local cache without calling paid APIs.
-  useEffect(() => {
-    if (!visible) return;
-    if (st?.status === 'done' && !st.bytes) {
-      void ensureTranslatedPageRendered(index).catch((e) => console.error('re-render translated page', index, e));
-    } else if (st?.status === 'done' && st.bytes) {
-      touchRenderedPage(index);
-    }
-  }, [visible, st, index]);
-
-  // Effect A: open translated page PDF only when visible/bytes change (NOT on scale change)
-  useEffect(() => {
-    if (!visible || !bytes) return;
-    let off = false;
-    const task = openPdf(bytes.slice(), sharedWorker());
-    (async () => {
-      const page = await (await task.promise).getPage(1);
-      if (!off) setTransPage(page);
-    })().catch((e) => !off && console.error('translated page open', index, e));
-    return () => {
-      off = true;
-      setTransPage(null);
-      void task.destroy();
-    };
-  }, [visible, bytes, index]);
-
-  // Effect B: draw & re-scale cached transPage without re-parsing PDF bytes
-  useEffect(() => {
-    const holder = canvasHolder.current;
-    if (!visible || !holder || (!bytes && !showOriginal)) {
-      releaseCanvasHolder(holder);
-      textRef.current?.replaceChildren();
-      return;
-    }
-    let cancel: (() => void) | null = null;
-    let off = false;
-    if (showOriginal) {
-      void pdf.getPage(index + 1).then(
-        (page) => {
-          if (!off) cancel = drawPage(page, scale, holder, textRef.current, () => !off && setRenderedSource('original'));
-        },
-        (e) => !off && console.error('translated fallback page', index, e),
-      );
-    } else if (activeTransPage && bytes) {
-      cancel = drawPage(activeTransPage, scale, holder, textRef.current, () => !off && setRenderedSource(bytes));
-    }
-    return () => {
-      off = true;
-      cancel?.();
-    };
-  }, [visible, bytes, activeTransPage, showOriginal, scale, pdf, index]);
-
-  let status: React.ReactNode = null;
-  if (!st) {
-    status = running && paused ? (
-      <>
-        <span>翻译已暂停</span>
-        <button className="btn sm primary" onClick={() => resumeFullText()}>
-          继续翻译
-        </button>
-      </>
-    ) : running ? (
-      '排队中…'
-    ) : (
-      '尚未翻译 · 点击上方「全文翻译」'
-    );
-  } else if (st.status === 'queued' || st.status === 'running') {
-    status = running && paused ? (
-      <>
-        <span>{st.total ? `翻译已暂停 · 已译 ${st.done ?? 0}/${st.total} 段` : '翻译已暂停'}</span>
-        <button className="btn sm primary" onClick={() => resumeFullText()}>
-          继续翻译
-        </button>
-      </>
-    ) : st.status === 'queued' ? (
-      `排队中 · 已译 ${st.done ?? 0}/${st.total ?? '?'} 段`
-    ) : (
-      st.msg ?? `翻译中 · ${st.done ?? 0}/${st.total ?? '?'} 段`
-    );
-  } else if (st.status === 'error')
-    status = (
-      <>
-        <span className="trans-error">{st.msg ?? '翻译失败'}</span>
-        {!running && (
-          <button className="btn sm" onClick={() => void runFullText({ from: index, to: index })}>
-            重试本页
-          </button>
-        )}
-      </>
-    );
-
-  const setRefs = useCallback(
-    (el: HTMLDivElement | null) => {
-      holderRef.current = el;
-      onRef(index, el);
-    },
-    [onRef, index],
-  );
-
-  return (
-    <div
-      ref={setRefs}
-      className="page trans"
-      data-trans-page={index}
-      style={
-        {
-          width: w,
-          height: h,
-          '--total-scale-factor': scale,
-          '--scale-factor': scale,
-          '--scale-round-x': '1px',
-          '--scale-round-y': '1px',
-        } as React.CSSProperties
-      }
-    >
-      <div ref={canvasHolder} />
-      {notes && notes.length > 0 && (
-        <div className="hl-layer">
-          {notes.flatMap((n) =>
-            n.rects.map((r, j) => (
-              <div
-                key={`${n.id}-${j}`}
-                className={`hl ${n.color}`}
-                style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
-              />
-            )),
-          )}
-        </div>
-      )}
-      <PinnedSelectionLayer index={index} layer="translated" />
-      <div ref={textRef} />
-      <InkLayer docId={docId} pageIndex={index} layer="translated" disabled={!bytes && !showOriginal} width={w} height={h} scale={scale} strokes={inks} />
-      <ErrorBoundary fallbackTitle="框选层异常" onReset={() => useReader.getState().setCropMode(false)}>
-        <CropLayer pageIndex={index} layer="translated" disabled={!bytes && !showOriginal} canvasHolderRef={canvasHolder} />
-      </ErrorBoundary>
-      {(bytes || showOriginal) && !rendered && <div className="page-loading">{index + 1}</div>}
-      {!bytes && !showOriginal && (
-        <div className="trans-status">
-          {!paused && (st?.status === 'running' || st?.status === 'queued' || (!st && running)) && <span className="spinner" />}
-          {status}
-        </div>
-      )}
-      {showOriginal && st?.msg && <div className="trans-badge">{st.msg}，显示原文</div>}
-    </div>
-  );
-});
+export { PAGE_GAP };

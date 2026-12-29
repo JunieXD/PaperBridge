@@ -306,8 +306,10 @@ export async function sha256Hex(data: ArrayBuffer | string): Promise<string> {
   return sha256HexAsync(data);
 }
 
-export async function deleteDocument(docId: string) {
-  await db.transaction('rw', [db.docs, db.blobs, db.translations, db.paragraphs, db.notes, db.inks, db.chats, db.glossary, db.doctext], async () => {
+/** 彻底删除回收站里的一篇，连同它的一切。看它还在不在回收站和删它是同一个事务，刚好被放回的不会误删。返回删了没有。 */
+export async function deleteDocument(docId: string): Promise<boolean> {
+  return db.transaction('rw', [db.docs, db.blobs, db.translations, db.paragraphs, db.notes, db.inks, db.chats, db.glossary, db.doctext], async () => {
+    if (!(await db.docs.get(docId))?.deletedAt) return false;
     await db.doctext.delete(docId);
     await db.docs.delete(docId);
     await db.blobs.delete(docId);
@@ -317,5 +319,6 @@ export async function deleteDocument(docId: string) {
     await db.inks.where('docId').equals(docId).delete();
     await db.chats.where('docId').equals(docId).delete();
     await db.glossary.where('scope').equals(docId).delete();
+    return true;
   });
 }

@@ -1,0 +1,593 @@
+/* 右栏：翻译、对照、问答、笔记、术语 */
+@layer app {
+  .panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .panel[hidden] {
+    display: none;
+  }
+
+  .panel-opts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: calc(var(--h) + 8px);
+    padding: 0 calc(var(--pad-pane) - 9px);
+    flex: none;
+  }
+
+  .panel-body {
+    flex: 1;
+    min-height: 0;
+    padding: 12px var(--pad-pane) 28px;
+  }
+
+  .panel-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 6px calc(var(--pad-pane) - 8px) calc(var(--pad-pane) - 8px);
+    flex: none;
+  }
+
+  /* 不画边框的下拉框：当前值就是一段文字，点了才像个控件 */
+  .select.ghost {
+    width: auto;
+    max-width: 180px;
+    height: calc(var(--h) - 2px);
+    padding: 0 24px 0 9px;
+    border-radius: var(--r-ctl);
+    background-color: transparent;
+    background-position:
+      right 12px center,
+      right 7.5px center;
+    box-shadow: none;
+    color: var(--ink-2);
+    transition: background-color var(--t-1) var(--ease);
+  }
+
+  .select.ghost.grow {
+    max-width: none;
+    color: var(--ink);
+  }
+
+  .select.ghost:hover {
+    background-color: var(--hover);
+    color: var(--ink);
+  }
+
+  .select.ghost:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px;
+  }
+
+  .progress .bar-line {
+    flex: 1;
+  }
+
+  .progress small {
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+
+  /* 条目下面那一行小字：跳转、复制、重来 */
+  :is(.entry, .pair, .issue, .chat-turn, .note) > footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    margin-top: 10px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .err-text {
+    color: var(--err);
+  }
+
+  /* ---------- 翻译 */
+  .entry + .entry {
+    margin-top: 22px;
+    padding-top: 22px;
+    box-shadow: inset 0 1px 0 var(--rule-2);
+  }
+
+  .entry > .quote {
+    margin-bottom: 9px;
+    color: var(--ink-2);
+  }
+
+  .quote-more {
+    display: block;
+    width: 100%;
+    text-align: left;
+    transition: color var(--t-1) var(--ease);
+  }
+
+  .quote-more:hover {
+    color: var(--ink);
+  }
+
+  .quote-more > .fold {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  /* ---------- 对照 */
+  .pair-page[data-waiting] {
+    min-height: 160px;
+  }
+
+  .pair-page > h3 {
+    padding: 14px 0 6px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .pair {
+    margin: 0 -12px;
+    padding: 10px 12px 6px;
+    border-radius: var(--r-item);
+    transition: background-color var(--t-1) var(--ease);
+  }
+
+  .pair:is(:hover, [data-focus]) {
+    background-color: var(--hover);
+  }
+
+  .pair .quote {
+    font-size: var(--fs-2);
+    color: var(--ink-2);
+  }
+
+  .pair.heading :is(.quote, .pair-tr) {
+    font-weight: 600;
+  }
+
+  .pair-tr {
+    margin-top: 5px;
+    font: var(--w) var(--fs-read) / var(--lead) var(--font-read);
+    overflow-wrap: anywhere;
+  }
+
+  .pair > footer {
+    min-height: 1.6em;
+    margin-top: 3px;
+  }
+
+  @media (hover: hover) {
+    .pair > footer > .link {
+      opacity: 0;
+      transition: opacity var(--t-1) var(--ease);
+    }
+
+    .pair:is(:hover, :focus-within) > footer > .link {
+      opacity: 1;
+    }
+  }
+
+  .edit-box {
+    display: grid;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .fold > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: var(--h);
+    font-weight: var(--w-2);
+    user-select: none;
+  }
+
+  .fold > summary > .i {
+    color: var(--ink-2);
+    transition: rotate var(--t-1) var(--ease);
+  }
+
+  .fold[open] > summary > .i {
+    rotate: 90deg;
+  }
+
+  .fold > summary > small {
+    margin-left: auto;
+    font-size: var(--fs-1);
+    font-weight: var(--w);
+    color: var(--ink-2);
+  }
+
+  .quality {
+    margin-bottom: 6px;
+  }
+
+  .issue {
+    margin-top: 14px;
+    line-height: 1.65;
+  }
+
+  .issue > footer {
+    margin-top: 5px;
+  }
+
+  /* ---------- 问答 */
+  .drawer {
+    display: grid;
+    gap: 8px;
+    padding: 6px calc(var(--pad-pane) - 8px) 12px;
+    flex: 0 1 auto;
+    min-height: 0;
+    box-shadow: inset 0 -1px 0 var(--rule-2);
+  }
+
+  .drawer-list,
+  .drawer-text {
+    max-height: 280px;
+  }
+
+  .drawer-text {
+    padding: 10px 12px;
+    border-radius: var(--r-field);
+    background-color: var(--fill);
+    line-height: 1.7;
+    white-space: pre-wrap;
+  }
+
+  .chat {
+    position: relative;
+    display: flex;
+    flex: 1 1 90px;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .chat .panel-body {
+    padding-bottom: 48px;
+  }
+
+  .chat-turn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    border-radius: var(--r-item);
+    transition: box-shadow var(--t-3) var(--ease);
+  }
+
+  .chat-turn + :is(.chat-turn, .answer) {
+    margin-top: 30px;
+  }
+
+  .chat-turn.flash {
+    background-color: var(--hover);
+    box-shadow: 0 0 0 10px var(--hover);
+  }
+
+  .ask {
+    align-self: var(--ask-align);
+    max-width: 100%;
+    padding: var(--ask-pad);
+    border-radius: var(--ask-r);
+    background-color: var(--ask-bg);
+    color: var(--ask-ink);
+    box-shadow: inset 0 0 0 var(--edge-w) var(--ask-line);
+  }
+
+  .ask h3 {
+    font: var(--ask-w) var(--fs-3) / 1.6 var(--font-head);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .ask .quote {
+    display: -webkit-box;
+    margin-bottom: 7px;
+    padding-left: 11px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    box-shadow: inset 2px 0 0 currentColor;
+    font-size: var(--fs-2);
+    opacity: 0.75;
+    overflow: hidden;
+  }
+
+  .answer {
+    width: 100%;
+  }
+
+  .ask + .answer,
+  .ask + .answer-fold {
+    margin-top: 11px;
+  }
+
+  .answer-fold {
+    font-size: var(--fs-1);
+  }
+
+  .shots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .shot {
+    display: block;
+    border-radius: var(--r-field);
+    background-color: var(--fill);
+    overflow: hidden;
+    cursor: zoom-in;
+  }
+
+  .shot img {
+    max-width: 180px;
+    max-height: 130px;
+    object-fit: contain;
+  }
+
+  .shot-wait {
+    display: block;
+    width: 140px;
+    height: 96px;
+  }
+
+  .shot-new {
+    position: relative;
+  }
+
+  .shot-new img {
+    width: 76px;
+    height: 56px;
+    object-fit: cover;
+  }
+
+  .shot-x {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background-color: var(--invert);
+    color: var(--invert-ink);
+  }
+
+  .shot-x .i {
+    width: 12px;
+    height: 12px;
+  }
+
+  .shot-view {
+    width: min(1100px, 100%);
+    height: auto;
+  }
+
+  .shot-view img {
+    max-width: 100%;
+    max-height: 74dvh;
+    margin: 4px auto 16px;
+    border-radius: var(--r-field);
+    object-fit: contain;
+  }
+
+  .chat-nav {
+    position: absolute;
+    right: 14px;
+    bottom: 8px;
+    display: flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: calc(var(--r-ctl) + 3px);
+    background-color: var(--pop);
+    box-shadow: var(--sh-pop);
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .panel-foot > .chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  }
+
+  @media (max-height: 480px) {
+    .panel-foot > .chips {
+      display: none;
+    }
+  }
+
+  /* ---------- 笔记：右栏、文库详情、全部笔记共用 */
+  .colors {
+    gap: 0;
+  }
+
+  .note {
+    position: relative;
+    display: block;
+    width: 100%;
+    padding: 1px 0 1px 16px;
+    text-align: left;
+  }
+
+  .note + .note {
+    margin-top: 22px;
+  }
+
+  .stack > .note + .note {
+    margin-top: 0;
+  }
+
+  .note::before {
+    content: '';
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 0;
+    width: 3px;
+    border-radius: 2px;
+    background-color: var(--c);
+  }
+
+  .note > * {
+    display: block;
+    width: 100%;
+    text-align: left;
+  }
+
+  .note > .quote {
+    transition: color var(--t-1) var(--ease);
+  }
+
+  :is(button.note:hover > .quote, .note > button.quote:hover) {
+    color: var(--accent);
+  }
+
+  .note-tr {
+    margin-top: 4px;
+    line-height: 1.75;
+    color: var(--ink-2);
+  }
+
+  .note-mine {
+    margin-top: 4px;
+    line-height: 1.7;
+    font-weight: var(--w-2);
+    white-space: pre-line;
+  }
+
+  textarea.note-mine {
+    min-height: 1.7em;
+    padding: 0;
+    border: 0;
+    background: none;
+    outline: none;
+    resize: none;
+    field-sizing: content;
+  }
+
+  textarea.note-mine:not(:placeholder-shown),
+  textarea.note-mine:focus {
+    color: var(--ink);
+  }
+
+  .note > small {
+    margin-top: 3px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .note > footer {
+    display: flex;
+    justify-content: space-between;
+    min-height: calc(var(--h) - 4px);
+    margin-top: 3px;
+  }
+
+  .note-acts {
+    display: flex;
+    align-items: center;
+  }
+
+  .note-acts .swatch {
+    width: 20px;
+    height: 24px;
+  }
+
+  .note-acts .swatch::before {
+    width: 12px;
+    height: 12px;
+  }
+
+  @media (hover: hover) {
+    .note-acts {
+      opacity: 0;
+      transition: opacity var(--t-1) var(--ease);
+    }
+
+    .note:is(:hover, :focus-within) .note-acts {
+      opacity: 1;
+    }
+  }
+
+  /* ---------- 术语 */
+  .panel-opts .search {
+    height: var(--h);
+    background-color: var(--fill);
+    box-shadow: none;
+  }
+
+  .panel-body > .note-box {
+    margin-bottom: 14px;
+  }
+
+  .term {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: calc(var(--h) + 10px);
+    box-shadow: inset 0 -1px 0 var(--rule-2);
+    overflow-wrap: anywhere;
+  }
+
+  .term .badge {
+    margin-left: 6px;
+  }
+
+  .term > input {
+    min-width: 0;
+    height: calc(var(--h) - 2px);
+    margin: 0 -8px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: none;
+    outline: none;
+    font-weight: var(--w-2);
+  }
+
+  .term > input:hover {
+    background-color: var(--hover);
+  }
+
+  .term > input:focus {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  @media (hover: hover) {
+    .term > .tool {
+      opacity: 0;
+    }
+
+    .term:is(:hover, :focus-within) > .tool {
+      opacity: 1;
+    }
+  }
+
+  .terms-new {
+    gap: 8px;
+  }
+}

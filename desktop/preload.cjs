@@ -10,6 +10,13 @@ contextBridge.exposeInMainWorld('paperbridgeDesktop', {
     ipcRenderer.on('paperbridge:open-files', (_event, files) => callback(files));
     ipcRenderer.send('paperbridge:ready');
   },
+  /** The window background follows the theme, so resizing and the next start don't flash another color */
+  setShellColors(now) {
+    ipcRenderer.send('paperbridge:colors', now);
+  },
+  rememberShellColors(both) {
+    ipcRenderer.send('paperbridge:remember-colors', both);
+  },
   /** Browser connector requests forwarded from 127.0.0.1:23129 */
   onConnectorRequest(handler) {
     ipcRenderer.on('paperbridge:connector-req', async (_event, { id, action, payload }) => {

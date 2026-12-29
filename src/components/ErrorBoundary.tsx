@@ -72,36 +72,36 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       const rawStack = (err.stack || this.state.componentStack || '').trim();
       const stackSnippet = rawStack ? rawStack.split('\n').slice(0, 8).join('\n') : '';
       return (
-        <div className="eb-fullscreen" role="alert">
-          <div className="eb-card eb-full">
-            <div className="eb-title">{title}</div>
-            <div className="eb-msg">{detailText}</div>
-            {stackSnippet && <pre className="eb-stack">{stackSnippet}</pre>}
-            <div className="eb-actions">
-              <button type="button" className="btn sm primary" onClick={this.handleReset}>
-                点击重试
-              </button>
-              <button type="button" className="btn sm" onClick={() => window.location.reload()}>
-                重新加载
-              </button>
-              <button type="button" className="btn sm" onClick={this.handleRecover}>
-                清理缓存并重载
-              </button>
-              <button type="button" className="btn sm danger" disabled={this.state.resetting} onClick={() => void this.handleResetDb()}>
-                {this.state.resetting ? '正在重置…' : '重置本地数据库'}
-              </button>
-            </div>
+        <div className="crash" role="alert">
+          <h1>{title}</h1>
+          <p>{detailText}</p>
+          {stackSnippet && <pre className="code scroll">{stackSnippet}</pre>}
+          <div className="line wrap">
+            <button type="button" className="btn primary" onClick={this.handleReset}>
+              再试一次
+            </button>
+            <button type="button" className="btn" onClick={() => window.location.reload()}>
+              重新加载
+            </button>
+            <button type="button" className="btn" onClick={this.handleRecover}>
+              清理缓存再加载
+            </button>
+            <button type="button" className="btn danger" disabled={this.state.resetting} onClick={() => void this.handleResetDb()}>
+              {this.state.resetting ? '正在重置' : '重置本机数据库'}
+            </button>
           </div>
         </div>
       );
     }
     return (
-      <div className="eb-card" role="alert">
-        <div className="eb-title">{baseTitle}</div>
-        <div className="eb-msg">{err.message || '未知错误'}</div>
-        <button type="button" className="btn sm" onClick={this.handleReset}>
-          点击重试
-        </button>
+      <div className="note-box err" role="alert">
+        <div>
+          <b>{baseTitle}</b>
+          <p>{err.message || '未知错误'}</p>
+          <button type="button" className="btn sm" onClick={this.handleReset}>
+            再试一次
+          </button>
+        </div>
       </div>
     );
   }

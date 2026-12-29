@@ -343,3 +343,26 @@ export function remarkSafeInlineTags() {
     }
   };
 }
+
+const CLOSING = /^[，。、；：！？）」』”’,.;:!?)]+/;
+
+/**
+ * 行内公式后面紧跟着的标点并进公式里一起排。浏览器允许在公式和后面的文字之间换行，不这样做，句号会单独掉到下一行开头。
+ * 放在 remark-math 之后。
+ */
+export function remarkKeepPunctuation() {
+  return function walk(node: MdNode) {
+    node.children?.forEach((child, i, siblings) => {
+      const math = siblings[i - 1];
+      const mark = child.type === 'text' && math?.type === 'inlineMath' ? CLOSING.exec(child.value ?? '')?.[0] : undefined;
+      if (!mark) {
+        walk(child);
+        return;
+      }
+      child.value = child.value!.slice(mark.length);
+      math.value += `\\text{${mark}}`;
+      // remark-math 解析时就把源码抄了一份给后面的 rehype-katex，两处要一致
+      math.data = { ...math.data, hChildren: [{ type: 'text', value: math.value }] };
+    });
+  };
+}

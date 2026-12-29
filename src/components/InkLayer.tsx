@@ -42,7 +42,7 @@ const SavedInkPaths = memo(function SavedInkPaths({ strokes, width, height, scal
           />
         ))}
       </g>
-      <g>
+      <g className="ink-pen-group">
         {penStrokes.map((s) => (
           <path
             key={s.id}
@@ -302,15 +302,17 @@ export const InkLayer = memo(function InkLayer({ docId, pageIndex, layer = 'orig
         </g>
       )}
       {draftKind === 'pen' && (
-        <path
-          ref={draftPathRef}
-          d={pointsToSvgPath(draftRef.current, width, height)}
-          stroke={activeDraftColor}
-          strokeWidth={activeDraftWidth}
-          fill="none"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        <g className="ink-pen-group">
+          <path
+            ref={draftPathRef}
+            d={pointsToSvgPath(draftRef.current, width, height)}
+            stroke={activeDraftColor}
+            strokeWidth={activeDraftWidth}
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
       )}
     </svg>
   );

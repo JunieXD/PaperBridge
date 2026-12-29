@@ -4,6 +4,7 @@ import './styles.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { initPwa } from './lib/pwa';
+import { startTheme } from './theme/runtime';
 
 // oxlint-disable-next-line react/only-export-components -- entrypoint signal component runs only after React commits mount
 function BootMountSignal() {
@@ -16,7 +17,7 @@ function BootMountSignal() {
 initPwa();
 
 const rootEl = document.getElementById('root')!;
-createRoot(rootEl, {
+const root = createRoot(rootEl, {
   onUncaughtError(error) {
     console.error('[React onUncaughtError]', error);
     const err = error instanceof Error ? error : new Error(String(error));
@@ -25,11 +26,19 @@ createRoot(rootEl, {
       `${err.name || 'Error'}: ${err.message || '未知错误'}${stackSnippet}`,
     );
   },
-}).render(
-  <StrictMode>
-    <ErrorBoundary fullScreen fallbackTitle="PaperBridge 页面渲染异常">
-      <App />
-      <BootMountSignal />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+});
+
+const render = () =>
+  root.render(
+    <StrictMode>
+      <ErrorBoundary fullScreen fallbackTitle="PaperBridge 页面渲染异常">
+        <App />
+        <BootMountSignal />
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+
+// 先定好风格再出界面：Material 的颜色要下载，先画出来的会是别的布局。主题出了什么错，界面都要出来
+void startTheme()
+  .catch((e) => console.error('theme', e))
+  .then(render);

@@ -1,7 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useMemo, useState } from 'react';
 import { db } from '../db/db';
-import { useEscape } from '../lib/useEscape';
 import { summarizeDiagnostics } from '../pdfout/diagnostics';
 import type { PdfMode } from '../pdfout/translatePdf';
 import { download, exportDocPdf } from '../services/export';
@@ -9,13 +8,14 @@ import { locateDiagIssue } from '../services/fulltext';
 import { describeError } from '../services/translate';
 import { usePdfExport } from '../store/pdfExport';
 import { useReader } from '../store/reader';
-import { Icon } from './Icon';
+import { Dialog } from '../ui/Dialog';
+import { Icon } from '../ui/Icon';
 
 type Range = 'all' | 'current' | 'custom';
 
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 80) || 'paper';
 
-export function PdfExportDialog({ docId, onClose }: { docId: string; onClose: () => void }) {
+export function PdfExportDialog({ open, docId, onClose }: { open: boolean; docId: string; onClose: () => void }) {
   const readerDocId = useReader((s) => s.docId);
   const readerTitle = useReader((s) => s.title);
   const readerPdf = useReader((s) => s.pdf);
@@ -37,22 +37,21 @@ export function PdfExportDialog({ docId, onClose }: { docId: string; onClose: ()
   const running = job?.status === 'running';
 
   const [mode, setMode] = useState<PdfMode>(job?.mode ?? 'mono');
-  const [range, setRange] = useState<Range>('all');
+  const [range, setRange] = useState<Range>(job ? 'custom' : 'all');
   const [from, setFrom] = useState(job ? job.from + 1 : 1);
   const [customTo, setCustomTo] = useState<number | null>(job ? job.to + 1 : null);
   const [downloadingOrig, setDownloadingOrig] = useState(false);
   const [origMsg, setOrigMsg] = useState('');
   const [origError, setOrigError] = useState('');
-  const [showDiag, setShowDiag] = useState(false);
-  const [includeHighlights, setIncludeHighlights] = useState(true);
-  const [includeInk, setIncludeInk] = useState(true);
-  const [includeComments, setIncludeComments] = useState(false);
+  const [includeHighlights, setIncludeHighlights] = useState(job?.annotations?.includeHighlights ?? true);
+  const [includeInk, setIncludeInk] = useState(job?.annotations?.includeInk ?? true);
+  const [includeComments, setIncludeComments] = useState(job?.annotations?.includeComments ?? false);
 
   const annOpts = { includeHighlights, includeInk, includeComments };
 
   const to = Math.min(numPages, Math.max(1, customTo ?? numPages));
-
-  useEscape(onClose);
+  /** 选的是从哪页到哪页，从 0 数 */
+  const [first, last] = range === 'all' ? [0, numPages - 1] : range === 'current' ? [current, current] : [Math.min(from, to) - 1, Math.max(from, to) - 1];
 
   const downloadOriginal = async () => {
     setDownloadingOrig(true);
@@ -65,7 +64,7 @@ export function PdfExportDialog({ docId, onClose }: { docId: string; onClose: ()
         (m) => setOrigMsg(m),
         { annotations: annOpts },
       );
-      setOrigMsg('已开始下载原文 PDF');
+      setOrigMsg('开始下载了');
     } catch (e) {
       setOrigMsg('');
       setOrigError(describeError(e));
@@ -76,274 +75,228 @@ export function PdfExportDialog({ docId, onClose }: { docId: string; onClose: ()
 
   const start = (autoDownload: boolean) => {
     setOrigError('');
-    const [a, b] =
-      range === 'all'
-        ? [0, numPages - 1]
-        : range === 'current'
-          ? [current, current]
-          : [Math.min(from, to) - 1, Math.max(from, to) - 1];
     void usePdfExport.getState().startExport({
       docId,
       title,
       mode,
-      from: Math.max(0, a),
-      to: Math.min(numPages - 1, b),
+      from: first,
+      to: last,
       autoDownload,
       annotations: annOpts,
     });
   };
 
   const error = origError || job?.error || '';
-  const result = job?.status === 'done' ? job.result : undefined;
+  // 生成完又改了选项，那一份就对不上现在选的了，不摆在这里
+  const fits = job?.mode === mode && job.from === first && job.to === last && JSON.stringify(job.annotations) === JSON.stringify(annOpts);
+  const result = job?.status === 'done' && fits ? job.result : undefined;
   const diagSummary = useMemo(
     () => (result?.diagnostics?.length ? summarizeDiagnostics(result.diagnostics) : null),
     [result],
   );
 
+  const counts = { highlight: noteCount, ink: inkCount, comment: commentCount };
+  const pct = Math.round((job?.frac ?? 0) * 100);
+  const { cancelExport, setAutoDownload } = usePdfExport.getState();
+
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="pb-dialog" style={{ width: 'min(520px, 100%)' }} role="dialog" aria-label="下载 / 导出 PDF">
-        <div className="dialog-head">
-          下载 / 导出 PDF
-          <div className="spacer" />
-          <button className="icon-btn" onClick={onClose} title={running ? '关闭窗口（导出将在后台继续）' : '关闭'}>
-            <Icon name="close" />
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="导出 PDF"
+      className="export"
+      footer={
+        running ? (
+          <>
+            <div className="grow progress">
+              <span className="bar-line">
+                <i style={{ width: `${pct}%` }} />
+              </span>
+              <small className="num">
+                {job.msg}，{pct}%
+              </small>
+            </div>
+            <button type="button" className="btn" onClick={() => cancelExport(docId)}>
+              停止
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                setAutoDownload(docId, true);
+                onClose();
+              }}
+            >
+              放到后台，好了自动下载
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn" onClick={() => start(false)}>
+              {result ? '重新生成' : '生成后先看看'}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                start(true);
+                onClose();
+              }}
+            >
+              生成并下载
+            </button>
+          </>
+        )
+      }
+    >
+      <div className="form">
+        <div className="line">
+          <div className="grow">
+            <b>原文</b>
+            <p className="hint">{origMsg || '就是现在这份 PDF，可以带上划线和手写。'}</p>
+          </div>
+          <button type="button" className="btn" disabled={downloadingOrig || running} onClick={() => void downloadOriginal()}>
+            {downloadingOrig ? '正在准备' : '下载原文'}
           </button>
         </div>
-        <div className="settings-content">
-          <div
-            className="row"
-            style={{
-              justifyContent: 'space-between',
-              padding: '10px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--bg-subtle, rgba(128,128,128,0.06))',
-              marginBottom: 14,
-              gap: 12,
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>下载原文 PDF</div>
-              <div className="hint" style={{ marginTop: 2 }}>
-                {origMsg || '直接将原始文献 PDF 保存到本地设备（无需等待）'}
-              </div>
-            </div>
-            <button className="btn primary sm" disabled={downloadingOrig || running} onClick={() => void downloadOriginal()}>
-              <Icon name="download" size={14} /> {downloadingOrig ? '准备中…' : '下载原文'}
-            </button>
-          </div>
-
-          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>导出保版式译文 PDF</div>
-          <p className="hint" style={{ marginTop: 0 }}>
-            用译文替换原文，保留原有排版：图片、表格、公式和版式不变，正文段落换成译文（行内公式保留原字形）。与阅读器里的「全文翻译」共用译文缓存，已经翻过的页不再消耗 token。
-          </p>
-          <div className="field">
-            <label>输出</label>
-            <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={mode === 'mono'} onChange={() => setMode('mono')} disabled={running} /> 仅译文
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={mode === 'side'} onChange={() => setMode('side')} disabled={running} /> 左右对照（原文 | 译文 拼在同一页）
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={mode === 'dual'} onChange={() => setMode('dual')} disabled={running} /> 双语交替（原文页、译文页交替）
-              </label>
-            </div>
-          </div>
-          <div className="field">
-            <label>页面范围</label>
-            <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={range === 'all'} onChange={() => setRange('all')} disabled={running} /> 全部（{numPages} 页）
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={range === 'current'} onChange={() => setRange('current')} disabled={running} /> 当前页（第 {current + 1} 页）
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="radio" checked={range === 'custom'} onChange={() => setRange('custom')} disabled={running} />
-                <input
-                  className="input"
-                  style={{ width: 64 }}
-                  type="number"
-                  min={1}
-                  max={numPages}
-                  value={from}
-                  disabled={running}
-                  onFocus={() => setRange('custom')}
-                  onChange={(e) => setFrom(Math.max(1, Math.min(numPages, Number(e.target.value) || 1)))}
-                  aria-label="起始页"
-                />
-                –
-                <input
-                  className="input"
-                  style={{ width: 64 }}
-                  type="number"
-                  min={1}
-                  max={numPages}
-                  value={to}
-                  disabled={running}
-                  onFocus={() => setRange('custom')}
-                  onChange={(e) => setCustomTo(Math.max(1, Math.min(numPages, Number(e.target.value) || 1)))}
-                  aria-label="结束页"
-                />
-              </label>
-            </div>
-            {mode === 'mono' && range !== 'all' && <div className="hint">范围外的页面保留原文。</div>}
-          </div>
-
-          <div className="field">
-            <label>批注内容（同步作用于「下载原文」与「译文 PDF」）</label>
-            <div className="row" style={{ flexWrap: 'wrap', gap: 14 }}>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="checkbox" checked={includeHighlights} onChange={(e) => setIncludeHighlights(e.target.checked)} disabled={running} />
-                包含高亮标记{noteCount > 0 ? ` (${noteCount})` : ''}
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="checkbox" checked={includeInk} onChange={(e) => setIncludeInk(e.target.checked)} disabled={running} />
-                包含手写笔迹{inkCount > 0 ? ` (${inkCount})` : ''}
-              </label>
-              <label className="row" style={{ gap: 6 }}>
-                <input type="checkbox" checked={includeComments} onChange={(e) => setIncludeComments(e.target.checked)} disabled={running} />
-                包含文字评论{commentCount > 0 ? ` (${commentCount})` : ''}
-              </label>
-            </div>
-            {(noteCount > 0 || inkCount > 0) && (
-              <div className="hint">原文批注烧录至原文页，译文批注烧录至译文页，跨软件打开与打印均清晰保留。</div>
-            )}
-          </div>
-
-          <div className="row" style={{ marginTop: 4, flexWrap: 'wrap' }}>
-            {running ? (
-              <>
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    usePdfExport.getState().setAutoDownload(docId, true);
-                    onClose();
-                  }}
-                >
-                  <Icon name="download" size={14} /> {job.autoDownload ? '后台静默继续' : '转入后台并自动下载'}
-                </button>
-                <button className="btn" onClick={() => usePdfExport.getState().cancelExport(docId)}>
-                  <Icon name="stop" size={14} /> 停止
-                </button>
-                <div className="progress" style={{ minWidth: 90 }}>
-                  <div style={{ width: `${Math.round(job.frac * 100)}%` }} />
-                </div>
-                <span className="hint" style={{ whiteSpace: 'nowrap' }}>
-                  {job.msg} ({Math.round(job.frac * 100)}%)
-                </span>
-              </>
-            ) : (
-              <>
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    start(true);
-                    onClose();
-                  }}
-                  title="关闭弹窗并在后台导出，完成后自动下载到本地"
-                >
-                  <Icon name="download" size={14} /> 后台静默下载
-                </button>
-                <button className="btn" onClick={() => start(false)}>
-                  <Icon name="translate" size={14} /> {result ? '重新生成并预览' : '生成并预览'}
-                </button>
-              </>
-            )}
-          </div>
-
-          {running && (
-            <div className="hint" style={{ marginTop: 8 }}>
-              {job.autoDownload
-                ? '关闭此窗口不会中断导出，完成后将自动静默下载。'
-                : '关闭此窗口后导出仍会在后台继续；如需完成后自动下载，点击「转入后台并自动下载」。'}
-            </div>
-          )}
-
-          {error && (
-            <div className="error-box" style={{ marginTop: 12 }}>
-              {error}
-            </div>
-          )}
-
-          {result && job && (
-            <div style={{ marginTop: 14 }}>
-              <div className="hint" style={{ marginBottom: 8 }}>
-                已生成：{result.stats.pages} 页、{result.stats.paragraphs} 段、{result.stats.formulas} 处行内公式，{(result.blob.size / 1048576).toFixed(1)} MB
-                {result.stats.overflow > 0 && `；${result.stats.overflow} 段译文过长无法排入版面（已保留原文）`}
-                {diagSummary && diagSummary.byStatus.placeholder > 0 && `；${diagSummary.byStatus.placeholder} 段公式占位符异常`}
-                {diagSummary && diagSummary.byStatus.numbers > 0 && `；${diagSummary.byStatus.numbers} 段数字异常`}
-                {diagSummary && diagSummary.byStatus.short > 0 && `；${diagSummary.byStatus.short} 段译文过短`}
-                {result.stats.skippedPages.length > 0 && `；跳过旋转页 ${result.stats.skippedPages.map((p) => p + 1).join('、')}`}
-              </div>
-              {diagSummary && diagSummary.issueCount > 0 && (
-                <div style={{ marginBottom: 10 }}>
-                  <button className="btn sm" onClick={() => setShowDiag((v) => !v)}>
-                    {showDiag ? '收起质量报告' : `查看质量报告（${diagSummary.issueCount} 处待核查）`}
-                  </button>
-                  {showDiag && (
-                    <div
-                      style={{
-                        marginTop: 8,
-                        maxHeight: 190,
-                        overflowY: 'auto',
-                        display: 'grid',
-                        gap: 6,
-                        padding: 8,
-                        borderRadius: 8,
-                        border: '1px solid var(--border)',
-                        background: 'var(--bg-sunken)',
-                      }}
-                    >
-                      {diagSummary.issues.map((iss) => (
-                        <div key={`${iss.pageIndex}-${iss.blockId}`} style={{ fontSize: 12, borderBottom: '1px solid var(--border)', paddingBottom: 6 }}>
-                          <div className="row" style={{ gap: 6, marginBottom: 3 }}>
-                            <span style={{ fontWeight: 600 }}>p.{iss.pageIndex + 1}</span>
-                            <span className="badge">{iss.label}</span>
-                            <div className="spacer" />
-                            {isReaderDoc && (
-                              <button
-                                className="btn ghost sm"
-                                onClick={() => {
-                                  void locateDiagIssue(iss.pageIndex, iss.paraId);
-                                  onClose();
-                                }}
-                              >
-                                在阅读器定位
-                              </button>
-                            )}
-                          </div>
-                          {iss.translation && (
-                            <div className="hint" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
-                              未能排入的译文：{iss.translation}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {job.autoDownload && (
-                <div className="hint" style={{ marginBottom: 8 }}>
-                  已自动触发下载；若浏览器未自动保存，可点击下方按钮手动下载或预览。
-                </div>
-              )}
-              <div className="row">
-                <a className="btn" style={{ textDecoration: 'none' }} href={result.url} target="_blank" rel="noreferrer">
-                  <Icon name="book" size={14} /> 预览
-                </a>
-                <button className="btn primary" onClick={() => download(job.fileName, result.blob, 'application/pdf')}>
-                  <Icon name="download" size={14} /> 下载
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
-    </div>
+
+      <fieldset className="form" disabled={running}>
+        <legend>译文</legend>
+        <p className="hint">图、表、公式和排版都不动，只把正文换成译文。阅读时译过的页直接拿来用，不再花 token。</p>
+        <div className="picks" role="radiogroup" aria-label="怎么排">
+          {(
+            [
+              ['mono', '只有译文', '每页都是译文'],
+              ['side', '左右对照', '原文和译文拼在一页'],
+              ['dual', '一页隔一页', '原文页后面跟着译文页'],
+            ] as const
+          ).map(([k, name, note]) => (
+            <button key={k} type="button" role="radio" aria-checked={mode === k} className="pick" data-kind={k} onClick={() => setMode(k)}>
+              <span className="pick-art" aria-hidden="true">
+                <i />
+                <i />
+              </span>
+              <b>{name}</b>
+              <small>{note}</small>
+            </button>
+          ))}
+        </div>
+        <div className="line wrap">
+          <label className="check">
+            <input type="radio" name="pb-range" checked={range === 'all'} onChange={() => setRange('all')} />
+            全部 {numPages} 页
+          </label>
+          <label className="check">
+            <input type="radio" name="pb-range" checked={range === 'current'} onChange={() => setRange('current')} />
+            第 {current + 1} 页
+          </label>
+          <label className="check">
+            <input type="radio" name="pb-range" checked={range === 'custom'} onChange={() => setRange('custom')} />
+            <span className="line">
+              第
+              <input
+                className="input sm page-range"
+                type="number"
+                min={1}
+                max={numPages}
+                value={from}
+                aria-label="从第几页"
+                onFocus={() => setRange('custom')}
+                onChange={(e) => setFrom(Math.max(1, Math.min(numPages, Number(e.target.value) || 1)))}
+              />
+              到
+              <input
+                className="input sm page-range"
+                type="number"
+                min={1}
+                max={numPages}
+                value={to}
+                aria-label="到第几页"
+                onFocus={() => setRange('custom')}
+                onChange={(e) => setCustomTo(Math.max(1, Math.min(numPages, Number(e.target.value) || 1)))}
+              />
+              页
+            </span>
+          </label>
+        </div>
+        {mode === 'mono' && range !== 'all' && <p className="hint">这个范围以外的页，留着原文。</p>}
+      </fieldset>
+
+      <fieldset className="form" disabled={running}>
+        <legend>带上什么</legend>
+        <div className="line wrap">
+          {(
+            [
+              ['highlight', '划线', includeHighlights, setIncludeHighlights],
+              ['ink', '手写', includeInk, setIncludeInk],
+              ['comment', '想法', includeComments, setIncludeComments],
+            ] as const
+          ).map(([k, name, on, set]) => (
+            <label key={k} className="check">
+              <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+              {name}
+              {counts[k] > 0 && ` ${counts[k]}`}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
+      {error && (
+        <div className="note-box err">
+          <Icon name="err" />
+          <div>{error}</div>
+        </div>
+      )}
+      {result && job && (
+        <div className="note-box ok">
+          <Icon name="ok" />
+          <div>
+            生成好了，译了 {result.stats.pages} 页，{(result.blob.size / 1048576).toFixed(1)} MB。
+            {result.stats.overflow > 0 && `有 ${result.stats.overflow} 段译文太长放不下，留着原文。`}
+            {result.stats.skippedPages.length > 0 && `第 ${result.stats.skippedPages.map((p) => p + 1).join('、')} 页是横过来的，没动。`}
+            {job.autoDownload && '已经开始下载，没反应的话点下面的按钮。'}
+            <div className="line">
+              <button type="button" className="btn sm primary" onClick={() => download(job.fileName, result.blob, 'application/pdf')}>
+                下载
+              </button>
+              <a className="btn sm" href={result.url} target="_blank" rel="noreferrer">
+                打开看看
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+      {diagSummary && diagSummary.issueCount > 0 && (
+        <details className="fold">
+          <summary>
+            <Icon name="next" size="sm" />
+            <span>{diagSummary.issueCount} 段要看一眼</span>
+          </summary>
+          {diagSummary.issues.map((iss) => (
+            <article key={`${iss.pageIndex}-${iss.blockId}`} className="issue">
+              <p>{iss.translation || iss.source}</p>
+              <footer>
+                <span className="badge warn">{iss.label}</span>
+                {isReaderDoc ? (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      void locateDiagIssue(iss.pageIndex, iss.paraId);
+                      onClose();
+                    }}
+                  >
+                    第 {iss.pageIndex + 1} 页
+                  </button>
+                ) : (
+                  <span>第 {iss.pageIndex + 1} 页</span>
+                )}
+              </footer>
+            </article>
+          ))}
+        </details>
+      )}
+    </Dialog>
   );
 }

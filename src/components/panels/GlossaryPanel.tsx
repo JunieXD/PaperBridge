@@ -6,7 +6,10 @@ import { download } from '../../services/export';
 import { countGlossaryAffected, retranslateGlossaryTerms } from '../../services/fulltext';
 import { describeError, translateText } from '../../services/translate';
 import { useReader } from '../../store/reader';
-import { Icon } from '../Icon';
+import { toast } from '../../ui/feedback';
+import { Icon } from '../../ui/Icon';
+import { Menu, MenuItem } from '../../ui/Menu';
+import { Seg } from '../../ui/Seg';
 
 export function GlossaryPanel() {
   const docId = useReader((s) => s.docId);
@@ -19,12 +22,14 @@ export function GlossaryPanel() {
   const [scope, setScope] = useState<'global' | 'doc'>('global');
   const [query, setQuery] = useState('');
   const [suggesting, setSuggesting] = useState(false);
-  const [err, setErr] = useState('');
   const [changedTerms, setChangedTerms] = useState<string[]>([]);
   const [affected, setAffected] = useState<{ count: number; pages: number[] } | null>(null);
   const [retranslating, setRetranslating] = useState(false);
+  const [more, setMore] = useState(false);
+  const sourceRef = useRef<HTMLInputElement>(null);
   const targetRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
 
   const trackChangedTerm = (term: string) => {
     const t = term.trim();
@@ -80,11 +85,12 @@ export function GlossaryPanel() {
   const suggest = async () => {
     if (!source.trim()) return;
     setSuggesting(true);
-    setErr('');
     try {
-      setTarget(await translateText(source.trim(), { docId: docId ?? undefined }));
+      const name = await translateText(source.trim(), { docId: docId ?? undefined });
+      // 等的时候原文换了，或者自己填了译名，就不动
+      setTarget((now) => (now === target && sourceRef.current?.value === source ? name : now));
     } catch (e) {
-      setErr(describeError(e));
+      toast(describeError(e), 'err');
     } finally {
       setSuggesting(false);
     }
@@ -94,174 +100,168 @@ export function GlossaryPanel() {
     (e) => !query || e.source.toLowerCase().includes(query.toLowerCase()) || e.target.includes(query),
   );
 
+  const importFile = async (f: File) => {
+    const sc = scope === 'doc' && docId ? docId : 'global';
+    try {
+      const rows = parseGlossary(await f.text());
+      const now = Date.now();
+      await db.glossary.bulkAdd(rows.map((r) => ({ ...r, id: uid(), scope: sc, createdAt: now, updatedAt: now })));
+      for (const r of rows) trackChangedTerm(r.source);
+      toast(`导入了 ${rows.length} 条术语`);
+    } catch (e) {
+      toast(`没导入成：${(e as Error).message}`, 'err');
+    }
+  };
+  const exportFile = () =>
+    download(
+      'glossary.csv',
+      'source,target,note\n' + (entries ?? []).map((e) => [e.source, e.target, e.note ?? ''].map(csvCell).join(',')).join('\n'),
+      'text/csv;charset=utf-8',
+    );
+  const retranslate = async () => {
+    setRetranslating(true);
+    try {
+      const res = await retranslateGlossaryTerms(changedTerms);
+      setChangedTerms([]);
+      setAffected(null);
+      toast(`重译了 ${res.retranslated} 段${res.skippedManual ? `，你改过的 ${res.skippedManual} 段没动` : ''}`);
+    } catch (e) {
+      toast(describeError(e), 'err');
+    } finally {
+      setRetranslating(false);
+    }
+  };
+
   return (
-    <div className="panel-col">
-      <div className="panel" style={{ flex: 'none', borderBottom: '1px solid var(--border)' }}>
-        <div className="hint" style={{ marginBottom: 8 }}>
-          术语表会注入到大模型翻译提示词中，保证专业词汇译法一致（机器翻译 API 不支持）。
+    <>
+      <div className="panel-opts">
+        <div className="search grow">
+          <Icon name="search" size="sm" />
+          <input placeholder="搜术语" aria-label="搜术语" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <div className="grid2">
-          <div className="field">
-            <label>原文术语</label>
-            <input className="input" value={source} onChange={(e) => setSource(e.target.value)} placeholder="e.g. attention head" />
-          </div>
-          <div className="field">
-            <label>译名</label>
-            <div className="row">
-              <input
-                ref={targetRef}
-                className="input"
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void add()}
-                placeholder="注意力头"
-              />
-              <button className="icon-btn" title="用翻译服务建议译名" onClick={() => void suggest()} disabled={suggesting || !source}>
-                {suggesting ? <span className="spinner" /> : <Icon name="sparkle" size={15} />}
-              </button>
+        <button ref={moreRef} type="button" className="tool" aria-label="导入和导出" data-tip="导入和导出" aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}>
+          <Icon name="more" />
+        </button>
+        <Menu open={more} onClose={() => setMore(false)} anchor={moreRef} align="end" label="导入和导出">
+          <MenuItem icon="upload" title="CSV 或 TSV，每行：原文,译名[,备注]" onSelect={() => fileRef.current?.click()}>
+            导入 CSV
+          </MenuItem>
+          <MenuItem icon="download" disabled={!entries?.length} onSelect={exportFile}>
+            导出 CSV
+          </MenuItem>
+        </Menu>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".csv,.tsv,.txt"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void importFile(f);
+          }}
+        />
+      </div>
+      <div className="panel-body scroll">
+        {visibleAffected && visibleAffected.count > 0 && (
+          <div className="note-box">
+            <Icon name="info" />
+            <div>
+              术语改了，影响这篇里已经译好的 {visibleAffected.count} 段（第 {visibleAffected.pages.slice(0, 6).join('、')}
+              {visibleAffected.pages.length > 6 ? ' 等' : ''} 页）。
+              <div className="line">
+                <button type="button" className="btn sm primary" disabled={retranslating} onClick={() => void retranslate()}>
+                  {retranslating ? '正在重译' : '只重译这几段'}
+                </button>
+                <button type="button" className="btn quiet sm" disabled={retranslating} onClick={() => setChangedTerms([])}>
+                  不用
+                </button>
+              </div>
             </div>
           </div>
+        )}
+        {shown.length ? (
+          <div className="terms">
+            {shown.map((e) => (
+              <GlossaryRow key={e.id} e={e} onChanged={trackChangedTerm} />
+            ))}
+          </div>
+        ) : (
+          <div className="empty">
+            <p>{entries?.length ? '没有找到' : '还没有术语。加进来以后，用大模型翻译时会照着这里的译名。'}</p>
+          </div>
+        )}
+      </div>
+      <form
+        className="panel-foot terms-new"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <input ref={sourceRef} className="input" aria-label="原文" placeholder="原文，比如 attention head" value={source} onChange={(e) => setSource(e.target.value)} />
+        <div className="line">
+          <input ref={targetRef} className="input" aria-label="译名" placeholder="译名" value={target} onChange={(e) => setTarget(e.target.value)} />
+          <button type="button" className="tool" aria-label="让翻译服务给个译名" data-tip="让翻译服务给个译名" onClick={() => void suggest()} disabled={suggesting || !source}>
+            {suggesting ? <span className="spin" /> : <Icon name="translate" />}
+          </button>
         </div>
-        {err && <div className="error-box" style={{ marginBottom: 8 }}>{err}</div>}
-        <div className="row">
-          <select className="select" style={{ width: 'auto' }} value={scope} onChange={(e) => setScope(e.target.value as 'global' | 'doc')}>
-            <option value="global">全局术语</option>
-            <option value="doc">仅本文献</option>
-          </select>
-          <button className="btn primary" onClick={() => void add()} disabled={!source.trim() || !target.trim()}>
+        <div className="line">
+          <Seg
+            label="用在哪里"
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: 'global', label: '所有论文' },
+              { value: 'doc', label: '只这一篇' },
+            ]}
+          />
+          <span className="grow" />
+          <button type="submit" className="btn primary" disabled={!source.trim() || !target.trim()}>
             添加
           </button>
-          <div className="spacer" />
-          <button className="btn sm" title="导入 CSV / TSV：原文,译名[,备注]" onClick={() => fileRef.current?.click()}>
-            导入
-          </button>
-          <button
-            className="btn sm"
-            disabled={!entries?.length}
-            onClick={() =>
-              download(
-                'glossary.csv',
-                'source,target,note\n' +
-                  (entries ?? []).map((e) => [e.source, e.target, e.note ?? ''].map(csvCell).join(',')).join('\n'),
-                'text/csv;charset=utf-8',
-              )
-            }
-          >
-            导出
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv,.tsv,.txt"
-            hidden
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (!f) return;
-              const rows = parseGlossary(await f.text());
-              const sc = scope === 'doc' && docId ? docId : 'global';
-              const now = Date.now();
-              await db.glossary.bulkAdd(rows.map((r) => ({ ...r, id: uid(), scope: sc, createdAt: now, updatedAt: now })));
-              for (const r of rows) trackChangedTerm(r.source);
-              alert(`已导入 ${rows.length} 条术语`);
-            }}
-          />
         </div>
-      </div>
-      <div className="panel">
-        {visibleAffected && visibleAffected.count > 0 && (
-          <div className="sync-card" style={{ marginBottom: 10, padding: '8px 10px', fontSize: 12.5 }}>
-            <div style={{ marginBottom: 6 }}>
-              术语已更新，影响当前文献 <strong>{visibleAffected.count}</strong> 个已译段落（第 {visibleAffected.pages.slice(0, 6).join('、')}
-              {visibleAffected.pages.length > 6 ? '…' : ''} 页）
-            </div>
-            <div className="row" style={{ gap: 6 }}>
-              <button
-                className="btn sm primary"
-                disabled={retranslating}
-                onClick={async () => {
-                  setRetranslating(true);
-                  setErr('');
-                  try {
-                    const res = await retranslateGlossaryTerms(changedTerms);
-                    setChangedTerms([]);
-                    setAffected(null);
-                    if (res.skippedManual > 0) {
-                      alert(`已精准重译 ${res.retranslated} 段（跳过 ${res.skippedManual} 段手动锁定译文）`);
-                    }
-                  } catch (e) {
-                    setErr(describeError(e));
-                  } finally {
-                    setRetranslating(false);
-                  }
-                }}
-              >
-                {retranslating ? '重译中…' : '仅重译受影响段落'}
-              </button>
-              <button className="btn sm ghost" disabled={retranslating} onClick={() => setChangedTerms([])}>
-                忽略
-              </button>
-            </div>
-          </div>
-        )}
-        <input className="input" placeholder="搜索术语…" value={query} onChange={(e) => setQuery(e.target.value)} style={{ marginBottom: 8 }} />
-        {shown.length === 0 ? (
-          <div className="empty">暂无术语。可以在 PDF 中选中词语后点「术语」快速添加。</div>
-        ) : (
-          <table className="gl-table">
-            <thead>
-              <tr>
-                <th>原文</th>
-                <th>译名</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((e) => (
-                <GlossaryRow key={e.id} e={e} onChanged={trackChangedTerm} />
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </div>
+      </form>
+    </>
   );
 }
 
 function GlossaryRow({ e, onChanged }: { e: GlossaryEntry; onChanged: (source: string) => void }) {
-  const [target, setTarget] = useState(e.target);
+  /** 正在改、还没存进去的译名。没在改的时候显示存着的那份，别处改了也跟得上 */
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === e.target) setDraft(null);
   return (
-    <tr>
-      <td>
-        {e.source} {e.scope !== 'global' && <span className="badge">本文</span>}
-      </td>
-      <td>
-        <input
-          className="input"
-          style={{ minHeight: 26, padding: '2px 6px' }}
-          value={target}
-          onChange={(ev) => setTarget(ev.target.value)}
-          onBlur={() => {
-            if (target.trim() && target !== e.target) {
-              void db.glossary.update(e.id, { target: target.trim(), updatedAt: Date.now() });
-              onChanged(e.source);
-            }
-          }}
-        />
-      </td>
-      <td style={{ width: 32 }}>
-        <button
-          className="icon-btn"
-          style={{ width: 26, height: 26 }}
-          title="删除"
-          onClick={() => {
-            void db.glossary.delete(e.id);
-            onChanged(e.source);
-          }}
-        >
-          <Icon name="trash" size={14} />
-        </button>
-      </td>
-    </tr>
+    <div className="term">
+      <span>
+        {e.source}
+        {e.scope !== 'global' && <span className="badge">这一篇</span>}
+      </span>
+      <input
+        aria-label={`${e.source} 的译名`}
+        value={draft ?? e.target}
+        onChange={(ev) => setDraft(ev.target.value)}
+        onKeyDown={(ev) => ev.key === 'Enter' && ev.currentTarget.blur()}
+        onBlur={() => {
+          if (draft === null) return;
+          const target = draft.trim();
+          setDraft(target || null);
+          if (!target || target === e.target) return;
+          void db.glossary.update(e.id, { target, updatedAt: Date.now() });
+          onChanged(e.source);
+        }}
+      />
+      <button
+        type="button"
+        className="tool sm"
+        aria-label={`删除 ${e.source}`}
+        data-tip="删除"
+        onClick={() => {
+          void db.glossary.delete(e.id);
+          onChanged(e.source);
+        }}
+      >
+        <Icon name="trash" size="sm" />
+      </button>
+    </div>
   );
 }

@@ -1,7 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { db, uid, type ChatRecord } from '../../db/db';
-import { openSettings, pushAndroidBackHandler } from '../../lib/nav';
+import { openSettings } from '../../lib/nav';
+import { useAndroidBack } from '../../lib/useAndroidBack';
 import { buildPaperContext, type PageText } from '../../lib/bm25';
 import {
   MAX_SUB_SESSION_DEPTH,
@@ -36,16 +37,21 @@ import {
 } from '../../lib/chatImage';
 import { buildChatSystemPrompt, CHAT_MODE_TEMPERATURE } from '../../lib/chatPrompt';
 import { extractSelectionTextFromRange, formatQuotedFollowUp } from '../../lib/chatQuote';
-import { createStreamSmoother, type StreamSmoother } from '../../lib/chatStream';
+import { createStreamSmoother } from '../../lib/chatStream';
 import { filterChatTurns, groupMessagesIntoTurns, resolveStickToBottom, type ChatTurn } from '../../lib/chatTurns';
 import { isTouchTabletOrMobile } from '../../lib/perf';
+import { StreamChannel } from '../../lib/streamChannel';
 import { getDocumentPages } from '../../pdf/loader';
 import type { ChatImage, ChatMessage } from '../../providers/types';
 import { describeError, getChatLLM, langLabel } from '../../services/translate';
 import { useReader } from '../../store/reader';
 import { useSettings, type ChatContextMode } from '../../store/settings';
 import { useTabs } from '../../store/tabs';
-import { Icon } from '../Icon';
+import { Dialog } from '../../ui/Dialog';
+import { confirmAction } from '../../ui/feedback';
+import { FloatingBar, TapButton } from '../../ui/FloatingBar';
+import { Icon } from '../../ui/Icon';
+import { Menu, MenuItem, MenuLine } from '../../ui/Menu';
 import { Markdown, StreamingMarkdown } from '../Markdown';
 
 const preloadMarkdownBody = () => void import('../MarkdownBody');
@@ -61,53 +67,31 @@ const QUICK = [
 /** Leave room for the answer; ~4 chars per token is a rough upper bound for English. */
 const CONTEXT_CHARS = 120_000;
 const BOTTOM_THRESHOLD_PX = 64;
+/** 中止时就拒绝，用来和自己停不下来的活赛跑 */
+const aborted = (signal: AbortSignal) => new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+const isNearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
 
-interface EphemeralSubSession {
+/** 选中一段另开的临时对话：只在内存里，退出就没了。 */
+interface SubSession {
   id: string;
   seed: SubSessionSeed;
   messages: ChatMessage[];
-  returnScrollTop: number;
+  /** 上一层离开时的样子，退出时放回去 */
+  back: { scrollTop: number; input: string; images: ChatImage[] };
 }
 
-class StreamChannel {
-  private text = '';
-  private listeners = new Set<() => void>();
-
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  getSnapshot = () => this.text;
-
-  set(next: string) {
-    if (next === this.text) return;
-    this.text = next;
-    for (const listener of this.listeners) listener();
-  }
-}
-
-const LiveStreamBubble = memo(function LiveStreamBubble({
-  channel,
-  stage,
-}: {
-  channel: StreamChannel;
-  stage: 'context' | 'waiting' | null;
-}) {
-  const text = useSyncExternalStore(channel.subscribe, channel.getSnapshot, channel.getSnapshot);
+const LiveAnswer = memo(function LiveAnswer({ channel, reading }: { channel: StreamChannel; reading: boolean }) {
+  const text = useSyncExternalStore(channel.subscribe, channel.getSnapshot);
   return (
-    <div className="msg assistant">
-      <div className="bubble">
-        {text ? (
-          <StreamingMarkdown text={text} />
-        ) : (
-          <span className="hint">
-            <span className="spinner" /> {stage === 'context' ? '正在准备论文上下文…' : '正在思考…'}
-          </span>
-        )}
-      </div>
+    <div className="answer live turn-text">
+      {text ? (
+        <StreamingMarkdown text={text} />
+      ) : (
+        <p className="line hint">
+          <span className="spin" />
+          {reading ? '正在读论文' : '正在想'}
+        </p>
+      )}
     </div>
   );
 });
@@ -120,15 +104,7 @@ interface ChatTurnCardProps {
   onPreviewImg: (img: ChatImage) => void;
 }
 
-const ChatThumbImg = memo(function ChatThumbImg({
-  img,
-  alt,
-  className,
-}: {
-  img: ChatImage;
-  alt: string;
-  className?: string;
-}) {
+const ChatThumbImg = memo(function ChatThumbImg({ img, alt }: { img: ChatImage; alt: string }) {
   const box = computeThumbBox(img.width, img.height);
   const [resolved, setResolved] = useState<{ img: ChatImage; src: string } | null>(() => {
     const hit = peekChatThumbUrl(img);
@@ -151,7 +127,7 @@ const ChatThumbImg = memo(function ChatThumbImg({
   if (!cached) {
     return (
       <span
-        className="msg-img-placeholder"
+        className="shot-wait"
         style={box ? { width: box.width, height: box.height } : undefined}
         aria-label={alt}
       />
@@ -161,7 +137,6 @@ const ChatThumbImg = memo(function ChatThumbImg({
     <img
       src={cached}
       alt={alt}
-      className={className}
       width={box?.width}
       height={box?.height}
       decoding="async"
@@ -201,95 +176,45 @@ const ChatTurnCard = memo(function ChatTurnCard({
     );
   };
 
+  const pageOf = (img: ChatImage) => (img.pageIndex === undefined ? '图表截图' : `第 ${img.pageIndex + 1} 页的图`);
   return (
-    <section
-      className={`chat-turn${flashed ? ' flash' : ''}`}
-      data-turn={turn.turnNumber}
-      data-turn-key={turn.key}
-    >
+    <section className={`chat-turn${flashed ? ' flash' : ''}`} data-turn={turn.turnNumber}>
       {turn.user && (
-        <div className="msg user">
-          <div className="chat-turn-head">
-            <span className="chat-turn-badge">Q{turn.turnNumber}</span>
-            {turn.firstImagePage !== undefined && (
-              <span className="chat-turn-meta">p.{turn.firstImagePage + 1} 图</span>
-            )}
-            <div className="spacer" />
-            {hasAnswer && (
-              <button
-                type="button"
-                className="chat-mini-btn"
-                onClick={() => onToggleCollapse(turn.key)}
-                title={collapsed ? '展开此轮回答' : '收起此轮回答，方便翻阅'}
-              >
-                {collapsed ? '展开' : '收起'}
-              </button>
-            )}
-            {hasAnswer && (
-              <button type="button" className="chat-mini-btn" onClick={copyAnswer} title="复制此轮回答">
-                {copied ? '已复制' : '复制'}
-              </button>
-            )}
-          </div>
-          <div className="bubble">
-            {turn.user.images && turn.user.images.length > 0 && (
-              <div className="msg-images">
-                {turn.user.images.map((img, j) => (
-                  <button
-                    key={j}
-                    type="button"
-                    className="msg-img-card"
-                    title={img.pageIndex !== undefined ? `点击放大查看（第 ${img.pageIndex + 1} 页截图）` : '点击放大查看'}
-                    onClick={() => onPreviewImg(img)}
-                  >
-                    <ChatThumbImg
-                      img={img}
-                      alt={img.pageIndex !== undefined ? `第 ${img.pageIndex + 1} 页图表` : '图表截图'}
-                      className="msg-img-thumb"
-                    />
-                    {img.pageIndex !== undefined && <span className="chat-thumb-badge">p.{img.pageIndex + 1}</span>}
-                  </button>
-                ))}
-              </div>
-            )}
-            {turn.quote && (
-              <details className="chat-quote-box">
-                <summary>引用原文</summary>
-                <div className="chat-quote-text">{turn.quote}</div>
-              </details>
-            )}
-            {turn.question && <div className="chat-user-text">{turn.question}</div>}
-          </div>
-        </div>
-      )}
-      {hasAnswer && (
-        <div className="msg assistant">
-          {!turn.user && (
-            <div className="chat-turn-head assistant-only">
-              <span className="chat-turn-badge">A{turn.turnNumber}</span>
-              <div className="spacer" />
-              <button type="button" className="chat-mini-btn" onClick={() => onToggleCollapse(turn.key)}>
-                {collapsed ? '展开' : '收起'}
-              </button>
-              <button type="button" className="chat-mini-btn" onClick={copyAnswer}>
-                {copied ? '已复制' : '复制'}
-              </button>
+        <div className="ask turn-text">
+          {turn.quote && <blockquote className="quote">{turn.quote}</blockquote>}
+          {turn.user.images && turn.user.images.length > 0 && (
+            <div className="shots">
+              {turn.user.images.map((img, j) => (
+                <button key={j} type="button" className="shot" aria-label={`放大${pageOf(img)}`} onClick={() => onPreviewImg(img)}>
+                  <ChatThumbImg img={img} alt={pageOf(img)} />
+                </button>
+              ))}
             </div>
           )}
-          <div className="bubble">
-            {collapsed ? (
-              <button type="button" className="chat-collapsed-bar" onClick={() => onToggleCollapse(turn.key)}>
-                已收起回答（约 {turn.answerChars} 字）· 点击展开
-              </button>
-            ) : (
-              turn.assistants.map((a, idx) => (
-                <div key={idx} className={idx > 0 ? 'chat-ans-part' : undefined}>
-                  <Markdown text={a.content} />
-                </div>
-              ))
-            )}
-          </div>
+          {turn.question && <h3>{turn.question}</h3>}
         </div>
+      )}
+      {hasAnswer &&
+        (collapsed ? (
+          <button type="button" className="link answer-fold" onClick={() => onToggleCollapse(turn.key)}>
+            展开回答，约 {turn.answerChars} 字
+          </button>
+        ) : (
+          <div className="answer turn-text">
+            {turn.assistants.map((a, i) => (
+              <Markdown key={i} text={a.content} />
+            ))}
+          </div>
+        ))}
+      {hasAnswer && !collapsed && (
+        <footer>
+          <button type="button" className="link" onClick={copyAnswer}>
+            {copied ? '已复制' : '复制'}
+          </button>
+          <button type="button" className="link" onClick={() => onToggleCollapse(turn.key)}>
+            收起
+          </button>
+        </footer>
       )}
     </section>
   );
@@ -305,7 +230,7 @@ export function ChatPanel() {
   const chatVisible = docActive && sideOpen && sideTab === 'chat';
   const chatMode = useSettings((s) => s.chatMode);
   const chatContextMode = useSettings((s) => s.chatContextMode ?? 'smart');
-  const chatCompactionMode = useSettings((s) => s.chatCompactionMode ?? 'instant');
+  const chatCompactionMode = useSettings((s) => s.chatCompactionMode);
   const cropMode = useReader((s) => s.cropMode);
   const toggleCropMode = useReader((s) => s.toggleCropMode);
   const chats = useLiveQuery(
@@ -319,70 +244,34 @@ export function ChatPanel() {
   const [input, setInput] = useState('');
   const [pendingState, setPendingState] = useState<{ docId: string | null; images: ChatImage[] }>({ docId: null, images: [] });
   const [previewState, setPreviewState] = useState<{ docId: string | null; img: ChatImage } | null>(null);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [streamChannel] = useState(() => new StreamChannel());
-  const [streamStage, setStreamStage] = useState<'context' | 'waiting' | null>(null);
+  const [channel] = useState(() => new StreamChannel());
+  const [stage, setStage] = useState<'context' | 'waiting' | null>(null);
+  const busy = stage !== null;
   const [error, setError] = useState('');
   const [navOpen, setNavOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [compactingChatId, setCompactingChatId] = useState<string | null>(null);
-  const [lastTraceState, setLastTraceState] = useState<{ chatId: string; trace: ChatContextTrace } | null>(null);
-  const [pinnedDraftState, setPinnedDraftState] = useState<{ chatId: string; value: string } | null>(null);
+  const [lastTrace, setLastTrace] = useState<{ chatId: string; trace: ChatContextTrace } | null>(null);
+  const [pinnedDraft, setPinnedDraft] = useState<{ chatId: string; value: string; saved?: boolean } | null>(null);
   const [navQuery, setNavQuery] = useState('');
-  const [collapsedState, setCollapsedState] = useState<{ scope: string; keys: Record<string, boolean> }>({ scope: '', keys: {} });
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [flashTurn, setFlashTurn] = useState<number | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [activeTurn, setActiveTurn] = useState(1);
-  const [chatSelState, setChatSelState] = useState<{
-    scope: string;
-    text: string;
-    x: number;
-    y: number;
-    below: boolean;
-    turnNumber?: number;
-  } | null>(null);
-  const [subStackState, setSubStackState] = useState<{
-    docId: string | null;
-    frames: EphemeralSubSession[];
-  }>({ docId: null, frames: [] });
-  const chatSelActedRef = useRef<typeof chatSelState>(null);
+  const [chatSelState, setChatSelState] = useState<{ scope: string; text: string; turn: number; x: number; top: number; bottom: number } | null>(null);
+  const [subStack, setSubStack] = useState<SubSession[]>([]);
+  const [answered, setAnswered] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
   const chatSelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRestoreScrollRef = useRef<{ docId: string | null; scrollTop: number } | null>(null);
-  const subDepthRef = useRef(0);
-  const prevSubDepthRef = useRef(0);
 
-  const subStack = useMemo(
-    () => (subStackState.docId === docId ? subStackState.frames : []),
-    [subStackState, docId],
-  );
   const subDepth = subStack.length;
-  const subSession = subDepth > 0 ? subStack[subDepth - 1] : null;
+  const subSession = subStack.at(-1);
   const pendingImages = pendingState.docId === docId ? pendingState.images : [];
   const previewImg = previewState && previewState.docId === docId ? previewState.img : null;
 
-  useEffect(() => {
-    if (!previewImg) return;
-    return pushAndroidBackHandler(() => {
-      setPreviewState(null);
-      return true;
-    });
-  }, [previewImg]);
-
-  useEffect(() => {
-    if (!navOpen) return;
-    return pushAndroidBackHandler(() => {
-      setNavOpen(false);
-      return true;
-    });
-  }, [navOpen]);
-
-  useEffect(() => {
-    if (!memoryOpen) return;
-    return pushAndroidBackHandler(() => {
-      setMemoryOpen(false);
-      return true;
-    });
-  }, [memoryOpen]);
+  useAndroidBack(() => setNavOpen(false), navOpen && chatVisible);
+  useAndroidBack(() => setMemoryOpen(false), memoryOpen && chatVisible);
 
   const setPendingImages = useCallback(
     (updater: ChatImage[] | ((prev: ChatImage[]) => ChatImage[])) => {
@@ -403,7 +292,6 @@ export function ChatPanel() {
 
   const ctrlRef = useRef<AbortController | null>(null);
   const compactCtrlRef = useRef<AbortController | null>(null);
-  const pinnedSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listInnerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -413,24 +301,29 @@ export function ChatPanel() {
   const isAtBottomRef = useRef(true);
   const prevScrollTopRef = useRef(0);
   const activeTurnRef = useRef(1);
-  const smootherRef = useRef<StreamSmoother | null>(null);
+  const backScrollRef = useRef<number | null>(null);
   const scrollRafRef = useRef(0);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendRef = useRef<(text: string, forceFullText?: boolean, overrideImages?: ChatImage[]) => Promise<void>>(async () => {});
 
   const chat: ChatRecord | undefined = chats?.find((c) => c.id === chatId) ?? (chatId === null ? chats?.[0] : undefined);
-  const messages = useMemo(() => chat?.messages ?? [], [chat]);
-  const chatScope = `${docId ?? ''}:${chat?.id ?? ''}`;
-  const collapsedKeys = useMemo(
-    () => (collapsedState.scope === chatScope ? collapsedState.keys : {}),
-    [collapsedState, chatScope],
-  );
+  const stored = useMemo(() => chat?.messages ?? [], [chat]);
+  // 刚写完的回答先接在后面显示，从库里读到它了再换过去；中间来的别的更新还没有它，不能算数
+  const ahead = answered && answered.chatId === chat?.id && answered.messages.length > stored.length;
+  if (answered && !ahead) setAnswered(null);
+  const messages = ahead ? answered.messages : stored;
+  const chatScope = subSession?.id ?? `${docId ?? ''}:${chat?.id ?? ''}`;
+  const storedRules = chat?.pinnedRules ?? '';
+  const editingRules = pinnedDraft && pinnedDraft.chatId === chat?.id;
+  // 存好了、也从库里读回来了，输入框就跟着库走，别处改了也看得到
+  if (editingRules && pinnedDraft.saved && pinnedDraft.value === storedRules) setPinnedDraft(null);
+  const pinnedRules = editingRules ? pinnedDraft.value : storedRules;
 
-  const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
-  const displayMessages = subSession ? subSession.messages : messages;
-  const displayTurns = useMemo(() => groupMessagesIntoTurns(displayMessages), [displayMessages]);
+  // 界面上显示的是当前这一层：主会话，或者最里面的子会话
+  const shown = subSession?.messages ?? messages;
+  const turns = useMemo(() => groupMessagesIntoTurns(shown).map((t) => ({ ...t, key: `${chatScope}/${t.key}` })), [shown, chatScope]);
   const filteredTurns = useMemo(() => filterChatTurns(turns, navQuery), [turns, navQuery]);
-  const allCollapsed = turns.length > 0 && turns.every((t) => !!collapsedKeys[t.key]);
+  const allCollapsed = turns.length > 0 && turns.every((t) => collapsed[t.key]);
   const chatSel = chatSelState && chatSelState.scope === chatScope ? chatSelState : null;
 
   const captureChatSelection = useCallback(() => {
@@ -448,7 +341,7 @@ export function ChatPanel() {
     const anchorEl = (
       range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement
     ) as HTMLElement | null;
-    if (!anchorEl || anchorEl.closest('input, textarea, button') || !anchorEl.closest('.bubble, .msg')) {
+    if (!anchorEl || anchorEl.closest('input, textarea, button') || !anchorEl.closest('.turn-text')) {
       setChatSelState(null);
       return;
     }
@@ -460,113 +353,9 @@ export function ChatPanel() {
     const rawRect = range.getBoundingClientRect();
     const rect = rawRect.width > 0 || rawRect.height > 0 ? rawRect : range.getClientRects()[0];
     if (!rect || (rect.width === 0 && rect.height === 0)) return;
-    const listRect = listEl.getBoundingClientRect();
-    const isTouch = isTouchTabletOrMobile();
-    const below = isTouch ? rect.bottom < window.innerHeight - 96 : rect.top < listRect.top + 46;
-    const y = below
-      ? Math.min(window.innerHeight - 54, rect.bottom + (isTouch ? 24 : 8))
-      : Math.max(54, rect.top - 8);
-    const minX = Math.max(listRect.left + 72, 76);
-    const maxX = Math.min(listRect.right - 72, window.innerWidth - 76);
-    const rawX = rect.left + rect.width / 2;
-    const x = minX <= maxX ? Math.min(Math.max(rawX, minX), maxX) : window.innerWidth / 2;
-    const turnAttr = anchorEl.closest<HTMLElement>('[data-turn]')?.dataset.turn;
-    const turnNumber = turnAttr ? Number(turnAttr) || undefined : undefined;
-    setChatSelState({ scope: chatScope, text, x, y, below, turnNumber });
+    const turn = Number(anchorEl.closest<HTMLElement>('[data-turn]')?.dataset.turn);
+    setChatSelState({ scope: chatScope, text, turn, x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
   }, [chatScope]);
-
-  const enterSubSession = useCallback(
-    (selText: string, sourceTurnNum?: number) => {
-      if (ctrlRef.current) return;
-      if (subDepth >= MAX_SUB_SESSION_DEPTH) {
-        setChatSelState(null);
-        window.getSelection()?.removeAllRanges();
-        setError('无法再增加新的子会话（已达 100 层上限）');
-        return;
-      }
-      const returnScrollTop = listRef.current?.scrollTop ?? 0;
-      const pinned = subSession
-        ? subSession.seed.parentPinnedRules
-        : (pinnedDraftState?.chatId === chat?.id ? pinnedDraftState?.value : chat?.pinnedRules)?.trim() || undefined;
-      const parentMem = subSession
-        ? buildNestedParentSummary(subSession.seed, subSession.messages, 1000) || undefined
-        : chat?.memorySummary?.trim() ||
-          (messages.length > 0
-            ? compileInstantMemory({ slice: messages.slice(0, Math.max(0, messages.length - 2)), maxChars: 900 }) || undefined
-            : undefined);
-      const sourceTurn =
-        (sourceTurnNum ? displayTurns.find((t) => t.turnNumber === sourceTurnNum) : undefined) ??
-        displayTurns[displayTurns.length - 1];
-      const seed: SubSessionSeed = {
-        selectedText: selText,
-        parentPinnedRules: pinned,
-        parentMemorySummary: parentMem,
-        sourceTurnQuestion: sourceTurn ? sourceTurn.question || sourceTurn.quote : undefined,
-        sourceTurnAnswer: sourceTurn ? sourceTurn.assistants.map((a) => a.content).join('\n\n') : undefined,
-      };
-      pendingRestoreScrollRef.current = null;
-      setChatSelState(null);
-      window.getSelection()?.removeAllRanges();
-      setNavOpen(false);
-      setMemoryOpen(false);
-      setError('');
-      setPendingImages([]);
-      setInput('');
-      const frame: EphemeralSubSession = { id: uid(), seed, messages: [], returnScrollTop };
-      setSubStackState((cur) => ({
-        docId,
-        frames: [...(cur.docId === docId ? cur.frames : []), frame],
-      }));
-      requestAnimationFrame(() => inputRef.current?.focus());
-    },
-    [chat, displayTurns, docId, messages, pinnedDraftState, setPendingImages, subDepth, subSession],
-  );
-
-  const exitSubSession = useCallback(() => {
-    ctrlRef.current?.abort();
-    ctrlRef.current = null;
-    smootherRef.current?.stop();
-    smootherRef.current = null;
-    streamChannel.set('');
-    setIsStreaming(false);
-    setStreamStage(null);
-    setError('');
-    setPendingImages([]);
-    setInput('');
-    setChatSelState(null);
-    window.getSelection()?.removeAllRanges();
-    const popped = subStack[subStack.length - 1];
-    pendingRestoreScrollRef.current = popped ? { docId, scrollTop: popped.returnScrollTop } : null;
-    setSubStackState((cur) =>
-      cur.docId === docId && cur.frames.length > 0 ? { docId, frames: cur.frames.slice(0, -1) } : cur,
-    );
-  }, [docId, setPendingImages, streamChannel, subStack]);
-
-  const exitAllSubSessions = useCallback(() => {
-    ctrlRef.current?.abort();
-    ctrlRef.current = null;
-    smootherRef.current?.stop();
-    smootherRef.current = null;
-    streamChannel.set('');
-    setIsStreaming(false);
-    setStreamStage(null);
-    setError('');
-    setPendingImages([]);
-    setInput('');
-    setChatSelState(null);
-    window.getSelection()?.removeAllRanges();
-    const rootScroll = subStack[0]?.returnScrollTop;
-    pendingRestoreScrollRef.current = rootScroll !== undefined ? { docId, scrollTop: rootScroll } : null;
-    setSubStackState({ docId: null, frames: [] });
-  }, [docId, setPendingImages, streamChannel, subStack]);
-
-  useEffect(() => {
-    if (!subSession) return;
-    return pushAndroidBackHandler(() => {
-      exitSubSession();
-      return true;
-    });
-  }, [subSession, exitSubSession]);
 
   const quoteIntoInput = useCallback((text: string) => {
     setChatSelState(null);
@@ -628,28 +417,59 @@ export function ChatPanel() {
     };
   }, [captureChatSelection]);
 
+  const dropChatSel = () => {
+    setChatSelState(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  useAndroidBack(dropChatSel, !!chatSel);
   useEffect(() => {
     if (!chatSel) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setChatSelState(null);
-        window.getSelection()?.removeAllRanges();
-      }
-    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && dropChatSel();
     const onResize = () => setChatSelState(null);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
-    const offBack = pushAndroidBackHandler(() => {
-      setChatSelState(null);
-      window.getSelection()?.removeAllRanges();
-      return true;
-    });
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
-      offBack();
     };
   }, [chatSel]);
+
+  const enterSubSession = (selectedText: string, turnNumber: number) => {
+    const source = turns.find((t) => t.turnNumber === turnNumber) ?? turns.at(-1);
+    const seed: SubSessionSeed = {
+      selectedText,
+      parentPinnedRules: subSession ? subSession.seed.parentPinnedRules : pinnedRules,
+      parentMemorySummary: subSession
+        ? buildNestedParentSummary(subSession.seed, subSession.messages)
+        : chat?.memorySummary || compileInstantMemory({ slice: messages.slice(0, -2), maxChars: 900 }),
+      sourceTurnQuestion: source?.question || source?.quote,
+      sourceTurnAnswer: source?.assistants.map((a) => a.content).join('\n\n'),
+    };
+    const back = { scrollTop: listRef.current?.scrollTop ?? 0, input, images: pendingImages };
+    setSubStack([...subStack, { id: uid(), seed, messages: [], back }]);
+    dropChatSel();
+    setNavOpen(false);
+    setMemoryOpen(false);
+    setError('');
+    setInput('');
+    setPendingImages([]);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  /** 退到第 depth 层，0 是主会话。退出的几层就此清空，正在输出的回答也停下。 */
+  const leaveSubSession = (depth: number) => {
+    const { back } = subStack[depth];
+    ctrlRef.current?.abort();
+    ctrlRef.current = null;
+    backScrollRef.current = back.scrollTop;
+    setSubStack(subStack.slice(0, depth));
+    dropChatSel();
+    setStage(null);
+    setError('');
+    setInput(back.input);
+    setPendingImages(back.images);
+  };
+  useAndroidBack(() => leaveSubSession(subDepth - 1), subDepth > 0 && chatVisible);
 
   const ensureDocPages = useCallback(
     (targetPdf: NonNullable<typeof pdf>, targetDocId: string): Promise<PageText[]> => {
@@ -683,15 +503,6 @@ export function ChatPanel() {
     const t = setTimeout(run, 250);
     return () => clearTimeout(t);
   }, [sideOpen, sideTab, docId, pdf, chatContextMode, ensureDocPages]);
-
-  useEffect(() => {
-    if (!previewImg) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPreviewImg(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [previewImg, setPreviewImg]);
 
   useEffect(() => {
     let alive = true;
@@ -740,49 +551,58 @@ export function ChatPanel() {
     }
   }, []);
 
-  // Restore parent scroll position on pop, or reset to top when entering a deeper empty sub-session.
-  useLayoutEffect(() => {
-    const prevDepth = prevSubDepthRef.current;
-    prevSubDepthRef.current = subDepth;
-    subDepthRef.current = subDepth;
-    const el = listRef.current;
-    const pending = pendingRestoreScrollRef.current;
-    if (pending !== null && pending.docId === docId && subDepth < prevDepth) {
-      pendingRestoreScrollRef.current = null;
+  const onListScroll = useCallback(() => {
+    setChatSelState((prev) => (prev ? null : prev));
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = listRef.current;
       if (!el) return;
-      const apply = () => {
-        el.scrollTop = pending.scrollTop;
-        prevScrollTopRef.current = el.scrollTop;
-        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
-        stickToBottomRef.current = nearBottom;
-        isAtBottomRef.current = nearBottom;
-      };
-      apply();
-      const raf = requestAnimationFrame(() => {
-        apply();
-        setIsAtBottom(isAtBottomRef.current);
+      const nextStick = resolveStickToBottom({
+        nearBottom: isNearBottom(el),
+        prevStick: stickToBottomRef.current,
+        scrollTop: el.scrollTop,
+        prevScrollTop: prevScrollTopRef.current,
       });
-      return () => cancelAnimationFrame(raf);
-    }
-    if (pending !== null && pending.docId !== docId) {
-      pendingRestoreScrollRef.current = null;
-    }
-    if (subDepth > prevDepth) {
-      pendingRestoreScrollRef.current = null;
-      if (el) {
-        el.scrollTop = 0;
-        prevScrollTopRef.current = 0;
+      prevScrollTopRef.current = el.scrollTop;
+      stickToBottomRef.current = nextStick;
+      if (isAtBottomRef.current !== nextStick) {
+        isAtBottomRef.current = nextStick;
+        setIsAtBottom(nextStick);
       }
-      stickToBottomRef.current = true;
-      isAtBottomRef.current = true;
-      const raf = requestAnimationFrame(() => setIsAtBottom(true));
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [docId, subDepth]);
+
+      const sections = el.getElementsByClassName('chat-turn');
+      if (sections.length === 0) return;
+      const probeTop = el.scrollTop + Math.min(80, el.clientHeight * 0.25);
+      // 贴着底就算最后一轮，哪怕它很短、上面还露着前一轮
+      let hi = sections.length - 1;
+      let lo = nextStick ? hi : 0;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if ((sections[mid] as HTMLElement).offsetTop <= probeTop) lo = mid;
+        else hi = mid - 1;
+      }
+      const current = Number((sections[lo] as HTMLElement).dataset.turn) || 1;
+      if (activeTurnRef.current !== current) {
+        activeTurnRef.current = current;
+        setActiveTurn(current);
+      }
+    });
+  }, []);
 
   // Snap to the latest turn every time Q&A becomes visible or conversation changes.
+  // 从子会话退出来时例外：回到进去之前的位置。
   useLayoutEffect(() => {
-    if (!chatVisible || subDepthRef.current > 0 || pendingRestoreScrollRef.current !== null) return;
+    if (!chatVisible) return;
+    const el = listRef.current;
+    if (el && backScrollRef.current !== null) {
+      el.scrollTop = backScrollRef.current;
+      backScrollRef.current = null;
+      prevScrollTopRef.current = el.scrollTop;
+      stickToBottomRef.current = isNearBottom(el);
+      onListScroll();
+      return;
+    }
     stickToBottomRef.current = true;
     const needsBottomSync = !isAtBottomRef.current;
     isAtBottomRef.current = true;
@@ -793,15 +613,13 @@ export function ChatPanel() {
       snapToLatest();
     });
     return () => cancelAnimationFrame(raf);
-  }, [chatVisible, chatScope, snapToLatest]);
+  }, [chatVisible, chatScope, snapToLatest, onListScroll]);
 
   const pinBottomOnly = useCallback(() => {
     const el = listRef.current;
-    if (!el) return;
-    if (el.scrollTop + el.clientHeight < el.scrollHeight) {
-      el.scrollTop = el.scrollHeight;
-      prevScrollTopRef.current = el.scrollTop;
-    }
+    if (!el || el.scrollTop + el.clientHeight >= el.scrollHeight) return;
+    el.scrollTop = el.scrollHeight;
+    prevScrollTopRef.current = el.scrollTop;
   }, []);
 
   // Keep pinned to the bottom as async Dexie data, lazy Markdown/KaTeX, images, or streaming expand height.
@@ -820,59 +638,17 @@ export function ChatPanel() {
   useEffect(() => {
     if (!chatVisible || !stickToBottomRef.current) return;
     snapToLatest();
-  }, [displayMessages.length, isStreaming, chatVisible, snapToLatest]);
+  }, [shown.length, busy, chatVisible, snapToLatest]);
 
   useEffect(
     () => () => {
       ctrlRef.current?.abort();
       compactCtrlRef.current?.abort();
-      smootherRef.current?.stop();
-      smootherRef.current = null;
-      if (pinnedSaveTimerRef.current) clearTimeout(pinnedSaveTimerRef.current);
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     },
     [],
   );
-
-  const onListScroll = useCallback(() => {
-    setChatSelState((prev) => (prev ? null : prev));
-    if (scrollRafRef.current) return;
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = 0;
-      const el = listRef.current;
-      if (!el) return;
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD_PX;
-      const nextStick = resolveStickToBottom({
-        nearBottom,
-        prevStick: stickToBottomRef.current,
-        scrollTop: el.scrollTop,
-        prevScrollTop: prevScrollTopRef.current,
-      });
-      prevScrollTopRef.current = el.scrollTop;
-      stickToBottomRef.current = nextStick;
-      if (isAtBottomRef.current !== nextStick) {
-        isAtBottomRef.current = nextStick;
-        setIsAtBottom(nextStick);
-      }
-
-      const sections = el.getElementsByClassName('chat-turn');
-      if (sections.length === 0) return;
-      const probeTop = el.scrollTop + Math.min(80, el.clientHeight * 0.25);
-      let lo = 0;
-      let hi = sections.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if ((sections[mid] as HTMLElement).offsetTop <= probeTop) lo = mid;
-        else hi = mid - 1;
-      }
-      const current = Number((sections[lo] as HTMLElement).dataset.turn) || 1;
-      if (activeTurnRef.current !== current) {
-        activeTurnRef.current = current;
-        setActiveTurn(current);
-      }
-    });
-  }, []);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = listRef.current;
@@ -884,38 +660,14 @@ export function ChatPanel() {
     prevScrollTopRef.current = el.scrollHeight;
   }, []);
 
-  const toggleCollapseTurn = useCallback(
-    (key: string) => {
-      setCollapsedState((s) => {
-        const base = s.scope === chatScope ? s.keys : {};
-        return { scope: chatScope, keys: { ...base, [key]: !base[key] } };
-      });
-    },
-    [chatScope],
-  );
-
-  const toggleCollapseAll = useCallback(() => {
-    if (allCollapsed) {
-      setCollapsedState({ scope: chatScope, keys: {} });
-      return;
-    }
-    const next: Record<string, boolean> = {};
-    for (const t of turns) {
-      if (t.assistants.length > 0) next[t.key] = true;
-    }
-    setCollapsedState({ scope: chatScope, keys: next });
-  }, [allCollapsed, chatScope, turns]);
+  const toggleCollapseTurn = useCallback((key: string) => setCollapsed((c) => ({ ...c, [key]: !c[key] })), []);
+  const toggleCollapseAll = () => setCollapsed((c) => ({ ...c, ...Object.fromEntries(turns.map((t) => [t.key, !allCollapsed])) }));
 
   const jumpToTurn = useCallback(
     (turnNumber: number, closeDrawer = false) => {
       const target = turns.find((t) => t.turnNumber === turnNumber);
       if (!target) return;
-      if (collapsedKeys[target.key]) {
-        setCollapsedState((s) => {
-          const base = s.scope === chatScope ? s.keys : {};
-          return { scope: chatScope, keys: { ...base, [target.key]: false } };
-        });
-      }
+      setCollapsed((c) => (c[target.key] ? { ...c, [target.key]: false } : c));
       if (closeDrawer) setNavOpen(false);
       stickToBottomRef.current = false;
       isAtBottomRef.current = false;
@@ -934,7 +686,7 @@ export function ChatPanel() {
         el.scrollTo({ top, behavior: 'smooth' });
       });
     },
-    [turns, collapsedKeys, chatScope],
+    [turns],
   );
 
   const runCompaction = useCallback(
@@ -946,23 +698,13 @@ export function ChatPanel() {
       manual: boolean,
     ) => {
       const s = useSettings.getState();
-      const compactionMode = s.chatCompactionMode ?? 'instant';
-      const plan = evaluateCompactionPlan(fullMessages, prevCovered, {
-        mode: compactionMode,
-        manual,
-      });
+      const plan = evaluateCompactionPlan(fullMessages, prevCovered, { mode: s.chatCompactionMode, manual });
       if (!plan.shouldCompact) return;
-
       const slice = fullMessages.slice(prevCovered, plan.targetCoveredCount);
-      if (compactionMode === 'instant') {
-        const cleaned = compileInstantMemory({
-          prevSummary,
-          slice,
-          startTurnNumber: Math.floor(prevCovered / 2) + 1,
-        });
-        if (!cleaned) return;
+      const save = async (memorySummary: string) => {
         const latest = await db.chats.get(targetChatId);
         if (
+          !memorySummary ||
           !latest ||
           (latest.memoryCoveredCount ?? 0) >= plan.targetCoveredCount ||
           latest.messages.length < plan.targetCoveredCount
@@ -970,13 +712,15 @@ export function ChatPanel() {
           return;
         }
         await db.chats.update(targetChatId, {
-          memorySummary: cleaned,
+          memorySummary,
           memoryCoveredCount: plan.targetCoveredCount,
           updatedAt: Date.now(),
         });
+      };
+      if (s.chatCompactionMode === 'instant') {
+        await save(compileInstantMemory({ prevSummary, slice, startTurnNumber: Math.floor(prevCovered / 2) + 1 }));
         return;
       }
-
       if (compactCtrlRef.current) return;
       let llm;
       try {
@@ -1002,21 +746,7 @@ export function ChatPanel() {
         })) {
           summaryOut += d;
         }
-        const cleaned = normalizeMemorySummary(summaryOut);
-        if (!cleaned || ctrl.signal.aborted) return;
-        const latest = await db.chats.get(targetChatId);
-        if (
-          !latest ||
-          (latest.memoryCoveredCount ?? 0) >= plan.targetCoveredCount ||
-          latest.messages.length < plan.targetCoveredCount
-        ) {
-          return;
-        }
-        await db.chats.update(targetChatId, {
-          memorySummary: cleaned,
-          memoryCoveredCount: plan.targetCoveredCount,
-          updatedAt: Date.now(),
-        });
+        if (!ctrl.signal.aborted) await save(normalizeMemorySummary(summaryOut));
       } catch (e) {
         if (manual && !ctrl.signal.aborted) {
           setError(`记忆压缩失败：${describeError(e)}`);
@@ -1045,48 +775,41 @@ export function ChatPanel() {
       return;
     }
     preloadMarkdownBody();
-    const activeSub = subSession;
+    const sub = subSession;
     const effectiveCtxMode: ChatContextMode = forceFullText ? 'full' : chatContextMode;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
+    const smoother = createStreamSmoother((displayed) => channel.set(displayed));
+    ctrl.signal.addEventListener('abort', smoother.stop);
     const s = useSettings.getState();
-    const compactionMode = s.chatCompactionMode ?? 'instant';
     const mode = s.chatMode ?? 'extended';
     const finalText = trimmed || '请结合论文内容详细解读这张图表。';
     const userMsg: ChatMessage = attached.length ? { role: 'user', content: finalText, images: attached } : { role: 'user', content: finalText };
-    const history = activeSub ? [...activeSub.messages, userMsg] : [...messages, userMsg];
+    const history = [...shown, userMsg];
     const id = chat?.id ?? uid();
     const existingMemorySummary = chat?.memorySummary;
     const existingMemoryCovered = chat?.memoryCoveredCount ?? 0;
-    const existingPinnedRules = (pinnedDraftState?.chatId === chat?.id ? pinnedDraftState?.value : chat?.pinnedRules)?.trim() || '';
     const currentPage = (attached[0]?.pageIndex ?? useReader.getState().currentPage) + 1;
-    const recentQuery = activeSub
-      ? `${activeSub.seed.selectedText}\n${finalText}`
+    const recentQuery = sub
+      ? `${sub.seed.selectedText}\n${finalText}`
       : history
           .filter((m) => m.role === 'user')
           .slice(-2)
           .map((m) => m.content)
           .join('\n');
+    const saveSub = (next: ChatMessage[]) => setSubStack((stack) => stack.map((f) => (f.id === sub?.id ? { ...f, messages: next } : f)));
     let out = '';
     let requestHasImages = attached.length > 0;
-    const smoother = createStreamSmoother((displayed) => streamChannel.set(displayed));
-    smootherRef.current = smoother;
     stickToBottomRef.current = true;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
-    streamChannel.set('');
-    setIsStreaming(true);
-    setStreamStage(effectiveCtxMode !== 'none' ? 'context' : 'waiting');
+    channel.set('');
+    setStage(effectiveCtxMode !== 'none' ? 'context' : 'waiting');
     if (!overrideImages) setPendingImages([]);
     setInput('');
     try {
-      if (activeSub) {
-        setSubStackState((cur) => {
-          if (cur.docId !== docId || cur.frames.length === 0) return cur;
-          const top = cur.frames[cur.frames.length - 1];
-          if (top.id !== activeSub.id) return cur;
-          return { docId, frames: [...cur.frames.slice(0, -1), { ...top, messages: history }] };
-        });
+      if (sub) {
+        saveSub(history);
       } else {
         await db.chats.put({
           id,
@@ -1096,12 +819,12 @@ export function ChatPanel() {
           updatedAt: Date.now(),
           ...(existingMemorySummary ? { memorySummary: existingMemorySummary } : {}),
           ...(existingMemoryCovered > 0 ? { memoryCoveredCount: existingMemoryCovered } : {}),
-          ...(existingPinnedRules ? { pinnedRules: existingPinnedRules } : {}),
+          ...(pinnedRules ? { pinnedRules } : {}),
         });
         setChatId(id);
       }
-      const pages = effectiveCtxMode !== 'none' ? await ensureDocPages(pdf, docId) : null;
       ctrl.signal.throwIfAborted();
+      const pages = effectiveCtxMode !== 'none' ? await Promise.race([ensureDocPages(pdf, docId), aborted(ctrl.signal)]) : null;
 
       const buildAttempt = (opts: {
         ctxMode: ChatContextMode;
@@ -1129,51 +852,50 @@ export function ChatPanel() {
           selectedPages = built.selectedPages;
           totalPages = built.totalPages;
         }
-        const compacted = activeSub
-          ? buildSubSessionChatHistory(history, activeSub.seed, {
+        const compacted = sub
+          ? buildSubSessionChatHistory(history, sub.seed, {
               recentPrior: opts.recentPrior,
               stripCurrentImages: opts.stripCurrentImages,
             })
           : buildCompactedChatHistory(history, {
               memorySummary: existingMemorySummary,
               memoryCoveredCount: existingMemoryCovered,
-              pinnedRules: existingPinnedRules,
+              pinnedRules,
               recentPrior: opts.recentPrior,
               stripCurrentImages: opts.stripCurrentImages,
             });
         const apiHistory = prepareMultimodalHistory(compacted.apiMessages);
-        const hasImages = apiHistory.some((m) => !!m.images?.length);
         const system = buildChatSystemPrompt({
           template: s.prompts.chatSystem,
           to: langLabel(s.targetLang),
           title,
           mode,
           paperContext,
-          hasImages,
+          hasImages: apiHistory.some((m) => !!m.images?.length),
         });
-        const paperTokens = estimateTextTokens(paperContext);
         const historyTokens = estimatePayloadTokens(apiHistory);
-        const estimatedTokens = estimateTextTokens(system) + historyTokens;
-        const recentTurns = Math.ceil(Math.max(0, history.length - 1 - compacted.recentStartIndex) / 2);
         const trace: ChatContextTrace = {
           paperMode,
           selectedPages,
           totalPages,
-          paperTokens,
+          paperTokens: estimateTextTokens(paperContext),
           historyTokens,
-          estimatedTokens,
+          estimatedTokens: estimateTextTokens(system) + historyTokens,
           checkpointTurns: existingMemorySummary ? Math.floor(existingMemoryCovered / 2) : 0,
-          recentTurns,
+          recentTurns: Math.ceil(Math.max(0, history.length - 1 - compacted.recentStartIndex) / 2),
           prunedOldImages: compacted.prunedOldImages,
           recoveredFromOverflow: opts.recoveredFromOverflow,
-          compactionMode,
+          compactionMode: s.chatCompactionMode,
         };
-        return { wireMessages: [{ role: 'system' as const, content: system }, ...apiHistory], trace, hasImages };
+        return { messages: [{ role: 'system' as const, content: system }, ...apiHistory], trace };
       };
 
-      const runStream = async (wireMessages: ChatMessage[]) => {
+      const run = async (opts: Parameters<typeof buildAttempt>[0]) => {
+        const attempt = buildAttempt(opts);
+        if (!sub) setLastTrace({ chatId: id, trace: attempt.trace });
+        setStage('waiting');
         for await (const d of llm.provider.chat({
-          messages: wireMessages,
+          messages: attempt.messages,
           signal: ctrl.signal,
           temperature: llm.cfg.temperature ?? CHAT_MODE_TEMPERATURE[mode],
         })) {
@@ -1182,67 +904,53 @@ export function ChatPanel() {
         }
       };
 
-      const primary = buildAttempt({
-        ctxMode: effectiveCtxMode,
-        ragBudget: effectiveCtxMode === 'smart' ? SMART_CONTEXT_BUDGET_CHARS : 52_000,
-        frontPages: effectiveCtxMode === 'smart' ? 1 : 3,
-        recentPrior: RECENT_HISTORY_MESSAGES,
-        stripCurrentImages: false,
-        recoveredFromOverflow: false,
-      });
-      requestHasImages = primary.hasImages;
-      if (!activeSub) setLastTraceState({ chatId: id, trace: primary.trace });
-      setStreamStage('waiting');
-
       try {
-        await runStream(primary.wireMessages);
-      } catch (firstErr) {
-        const firstMsg = describeError(firstErr);
-        if (out || ctrl.signal.aborted || !isContextOverflowError(firstMsg)) {
-          throw firstErr;
-        }
-        const fallback = buildAttempt({
+        await run({
+          ctxMode: effectiveCtxMode,
+          ragBudget: effectiveCtxMode === 'smart' ? SMART_CONTEXT_BUDGET_CHARS : 52_000,
+          frontPages: effectiveCtxMode === 'smart' ? 1 : 3,
+          recentPrior: RECENT_HISTORY_MESSAGES,
+          stripCurrentImages: false,
+          recoveredFromOverflow: false,
+        });
+      } catch (e) {
+        const reason = describeError(e);
+        if (out || ctrl.signal.aborted || !isContextOverflowError(reason)) throw e;
+        const stripCurrentImages = isImagePayloadOverflowError(reason) || effectiveCtxMode === 'none';
+        requestHasImages &&= !stripCurrentImages;
+        await run({
           ctxMode: effectiveCtxMode === 'none' ? 'none' : 'smart',
           ragBudget: OVERFLOW_RECOVERY_BUDGET_CHARS,
           frontPages: 1,
           recentPrior: 0,
-          stripCurrentImages: isImagePayloadOverflowError(firstMsg) || (effectiveCtxMode === 'none' && attached.length > 0),
+          stripCurrentImages,
           recoveredFromOverflow: true,
         });
-        requestHasImages = fallback.hasImages;
-        if (!activeSub) setLastTraceState({ chatId: id, trace: fallback.trace });
-        setStreamStage('waiting');
-        await runStream(fallback.wireMessages);
       }
     } catch (e) {
       if (!ctrl.signal.aborted) {
         setError(formatChatErrorWithVisionHint(describeError(e), requestHasImages));
       }
-    } finally {
-      smoother.stop();
-      if (smootherRef.current === smoother) smootherRef.current = null;
-      streamChannel.set('');
-      if (out) {
-        const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
-        if (activeSub) {
-          setSubStackState((cur) => {
-            if (cur.docId !== docId || cur.frames.length === 0) return cur;
-            const top = cur.frames[cur.frames.length - 1];
-            if (top.id !== activeSub.id) return cur;
-            return { docId, frames: [...cur.frames.slice(0, -1), { ...top, messages: nextMessages }] };
-          });
-        } else {
-          // update (not put): if the chat was deleted meanwhile it stays deleted
-          await db.chats.update(id, { messages: nextMessages, updatedAt: Date.now() });
-          void runCompaction(id, nextMessages, existingMemorySummary, existingMemoryCovered, false);
-        }
+    }
+    smoother.stop();
+    const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
+    if (out && sub) saveSub(nextMessages);
+    if (out && !sub) {
+      setAnswered({ chatId: id, messages: nextMessages });
+      try {
+        // update (not put): if the chat was deleted meanwhile it stays deleted
+        await db.chats.update(id, { messages: nextMessages, updatedAt: Date.now() });
+        void runCompaction(id, nextMessages, existingMemorySummary, existingMemoryCovered, false);
+      } catch (e) {
+        setError(`这条回答没能存到本机：${describeError(e)}`);
       }
-      setIsStreaming(false);
-      setStreamStage(null);
+    }
+    // 退出子会话会放下还没停稳的这一次，那时可能已经问了新的
+    if (ctrlRef.current === ctrl) {
       ctrlRef.current = null;
+      setStage(null);
     }
   };
-
   useEffect(() => {
     sendRef.current = send;
   });
@@ -1268,66 +976,71 @@ export function ChatPanel() {
     }
   };
 
+  useEffect(() => {
+    if (!pinnedDraft || pinnedDraft.saved) return;
+    const t = setTimeout(async () => {
+      await db.chats.update(pinnedDraft.chatId, { pinnedRules: pinnedDraft.value, updatedAt: Date.now() });
+      setPinnedDraft((d) => (d === pinnedDraft ? { ...d, saved: true } : d));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [pinnedDraft]);
+
   const displayActiveTurn = Math.min(Math.max(1, activeTurn), Math.max(1, turns.length));
   const showFloatNav = turns.length >= 2 || (!isAtBottom && turns.length > 0);
   const coveredCount = chat?.memoryCoveredCount ?? 0;
-  const manualCompactPlan = useMemo(
-    () =>
-      evaluateCompactionPlan(messages, coveredCount, {
-        mode: chatCompactionMode,
-        manual: true,
-      }),
+  const canCompact = useMemo(
+    () => evaluateCompactionPlan(messages, coveredCount, { mode: chatCompactionMode, manual: true }).shouldCompact,
     [messages, coveredCount, chatCompactionMode],
   );
   const coveredTurns = Math.floor(coveredCount / 2);
-  const activeTrace = chat && lastTraceState?.chatId === chat.id ? lastTraceState.trace : null;
-  const pinnedRulesValue = chat
-    ? pinnedDraftState?.chatId === chat.id
-      ? pinnedDraftState.value
-      : (chat.pinnedRules ?? '')
-    : '';
-  const hasMemoryBadge = Boolean(chat && (chat.memorySummary || chat.pinnedRules?.trim()));
+  const trace = lastTrace && lastTrace.chatId === chat?.id ? lastTrace.trace : null;
+
+  const startNew = () => {
+    setChatId('');
+    setNavOpen(false);
+    setMemoryOpen(false);
+  };
+  const removeChat = async () => {
+    if (!chat || !(await confirmAction({ title: '删除这段对话？', body: `「${chat.title}」删除后找不回来。`, confirm: '删除', danger: true }))) return;
+    compactCtrlRef.current?.abort();
+    void db.chats.delete(chat.id);
+    setChatId(null);
+    setNavOpen(false);
+    setMemoryOpen(false);
+  };
+  const forget = () => {
+    if (!chat) return;
+    compactCtrlRef.current?.abort();
+    void db.chats.update(chat.id, { memorySummary: '', memoryCoveredCount: 0, updatedAt: Date.now() });
+  };
+  const quick = pendingImages.length ? FIGURE_QUICK_PROMPTS.map((q) => ({ ...q, full: false })) : subSession ? [] : QUICK.map((q) => ({ ...q, full: true }));
 
   return (
     <>
       {subSession ? (
-        <div className="panel-head chat-panel-head chat-sub-head">
-          <button
-            type="button"
-            className="btn sm"
-            onClick={exitSubSession}
-            title={subDepth === 1 ? '返回主会话并静默清空此临时子会话' : `返回第 ${subDepth - 1} 层子会话并静默清空当前层`}
-          >
-            <Icon name="back" size={14} /> {subDepth === 1 ? '返回主会话' : `返回第 ${subDepth - 1} 层`}
+        <div className="panel-opts">
+          <button type="button" className="btn quiet sm" onClick={() => leaveSubSession(subDepth - 1)}>
+            <Icon name="back" size="sm" />
+            {subDepth === 1 ? '返回主会话' : `返回第 ${subDepth - 1} 层`}
           </button>
-          <span className="chat-sub-badge">
-            <Icon name="branch" size={12} /> 子会话 {subDepth} · 退出清空
-          </span>
-          {subDepth >= 2 && (
-            <>
-              <div className="spacer" />
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={exitAllSubSessions}
-                title="直接返回主会话并静默清空全部临时子会话"
-              >
-                主会话
-              </button>
-            </>
+          <span className="hint grow clip">{subDepth === 1 ? '子会话' : `第 ${subDepth} 层子会话`}，退出就清空</span>
+          {subDepth > 1 && (
+            <button type="button" className="btn quiet sm" onClick={() => leaveSubSession(0)}>
+              回主会话
+            </button>
           )}
         </div>
       ) : (
-        <div className="panel-head chat-panel-head">
+        <div className="panel-opts">
           <select
-            className="select chat-head-select"
+            className="select ghost grow"
             value={chat?.id ?? ''}
             onChange={(e) => {
               setChatId(e.target.value || '');
               setNavOpen(false);
               setMemoryOpen(false);
             }}
-            disabled={isStreaming}
+            disabled={busy}
             aria-label="对话"
           >
             {!chat && <option value="">新对话</option>}
@@ -1337,346 +1050,211 @@ export function ChatPanel() {
               </option>
             ))}
           </select>
-          <div className="spacer" />
-          {chat && (chat.memorySummary || chat.pinnedRules?.trim() || turns.length >= 1) && (
-            <button
-              type="button"
-              className={`btn sm${memoryOpen ? ' primary' : hasMemoryBadge ? ' active' : ''}`}
-              onClick={() => {
-                setMemoryOpen((v) => !v);
-                setNavOpen(false);
-              }}
-              title="查看、手动压缩或清空本对话的滚动记忆摘要"
-            >
-              {compactingChatId === chat.id ? <span className="spinner" /> : <Icon name="sparkle" size={12} />}
-              {compactingChatId === chat.id ? '压缩中' : '记忆'}
-            </button>
-          )}
-          {turns.length > 0 && (
-            <button
-              type="button"
-              className={`btn sm${navOpen ? ' primary' : ''}`}
-              onClick={() => {
-                setNavOpen((v) => !v);
-                setMemoryOpen(false);
-              }}
-              title="打开本对话目录与搜索，快速跳转到任意一轮问答"
-            >
-              <Icon name="list" size={13} /> 目录 {turns.length}
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => {
-              setChatId('');
-              setNavOpen(false);
-              setMemoryOpen(false);
-            }}
-            disabled={isStreaming}
-          >
-            <Icon name="plus" size={14} /> 新对话
+          <button type="button" className="tool" aria-label="新对话" data-tip="新对话" disabled={busy || !chat} onClick={startNew}>
+            <Icon name="plus" />
           </button>
           {chat && (
-            <button
-              type="button"
-              className="icon-btn sm-ico"
-              disabled={isStreaming}
-              title="删除此对话"
-              onClick={() => {
-                if (confirm('删除此对话？')) {
-                  if (compactCtrlRef.current) compactCtrlRef.current.abort();
-                  void db.chats.delete(chat.id);
-                  setChatId(null);
-                  setNavOpen(false);
-                  setMemoryOpen(false);
-                }
-              }}
-            >
-              <Icon name="trash" size={15} />
-            </button>
-          )}
-        </div>
-      )}
-
-      {!subSession && memoryOpen && chat && (
-        <div className="chat-memory-drawer">
-          <div className="chat-memory-head">
-            <span className="chat-memory-meta">
-              {chat.memorySummary
-                ? `已压缩前 ${coveredTurns} 轮（${chatCompactionMode === 'instant' ? '本地极速' : '智能摘要'}）`
-                : `暂未生成检查点记忆（${chatCompactionMode === 'instant' ? '本地极速 · 0 额外调用' : '智能摘要 · 按 Token 触发'}）`}
-            </span>
-            <div className="spacer" />
-            <button
-              type="button"
-              className="btn ghost sm"
-              onClick={() => openSettings('translate')}
-              title="前往设置调整回答模式与正文上下文策略"
-            >
-              问答设置
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={isStreaming || compactingChatId !== null || !manualCompactPlan.shouldCompact}
-              onClick={() => void runCompaction(chat.id, messages, chat.memorySummary, coveredCount, true)}
-            >
-              {compactingChatId === chat.id ? '压缩中…' : '立即压缩'}
-            </button>
-            {(chat.memorySummary || coveredCount > 0) && (
-              <button
-                type="button"
-                className="btn ghost sm"
-                disabled={isStreaming}
-                onClick={() => {
-                  if (compactCtrlRef.current) compactCtrlRef.current.abort();
-                  void db.chats.update(chat.id, { memorySummary: '', memoryCoveredCount: 0, updatedAt: Date.now() });
-                }}
-              >
-                清空记忆
+            <>
+              <button ref={menuRef} type="button" className="tool" aria-label="这段对话" data-tip="这段对话" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
+                {compactingChatId === chat.id ? <span className="spin" /> : <Icon name="more" />}
               </button>
-            )}
-          </div>
-          {activeTrace && <div className="chat-memory-trace">{formatContextTraceSummary(activeTrace)}</div>}
-          <div className="chat-pinned-box">
-            <label className="chat-pinned-label" htmlFor="pb-chat-pinned-rules">
-              本会话固定要求（永不淘汰，每轮自动生效）
-            </label>
-            <textarea
-              id="pb-chat-pinned-rules"
-              className="chat-pinned-rules"
-              rows={2}
-              placeholder="可选：例如「推导不要跳步」「先给结论再证明」「公式全部用 LaTeX」"
-              value={pinnedRulesValue}
-              disabled={isStreaming}
-              onChange={(e) => {
-                const val = e.target.value;
-                const cid = chat.id;
-                setPinnedDraftState({ chatId: cid, value: val });
-                if (pinnedSaveTimerRef.current) clearTimeout(pinnedSaveTimerRef.current);
-                pinnedSaveTimerRef.current = setTimeout(() => {
-                  pinnedSaveTimerRef.current = null;
-                  void db.chats.update(cid, { pinnedRules: val.trim(), updatedAt: Date.now() });
-                }, 400);
-              }}
-              onBlur={() => {
-                if (pinnedSaveTimerRef.current) {
-                  clearTimeout(pinnedSaveTimerRef.current);
-                  pinnedSaveTimerRef.current = null;
-                }
-                void db.chats.update(chat.id, { pinnedRules: pinnedRulesValue.trim(), updatedAt: Date.now() });
-              }}
-            />
-          </div>
-          {chat.memorySummary && <div className="chat-memory-body">{chat.memorySummary}</div>}
-        </div>
-      )}
-
-      {!subSession && navOpen && turns.length > 0 && (
-        <div className="chat-nav-drawer">
-          <div className="chat-nav-bar">
-            <input
-              type="text"
-              className="input chat-nav-search"
-              placeholder="搜索本对话的问题或回答…"
-              value={navQuery}
-              onChange={(e) => setNavQuery(e.target.value)}
-            />
-            {navQuery && (
-              <button type="button" className="btn ghost sm" onClick={() => setNavQuery('')}>
-                清除
-              </button>
-            )}
-            <button type="button" className="btn sm" onClick={toggleCollapseAll}>
-              {allCollapsed ? '全部展开' : '全部收起'}
-            </button>
-          </div>
-          <div className="chat-nav-meta">
-            {navQuery.trim() ? `命中 ${filteredTurns.length}/${turns.length} 轮` : `共 ${turns.length} 轮问答 · 点击跳转`}
-          </div>
-          <div className="chat-nav-list">
-            {filteredTurns.length === 0 ? (
-              <div className="hint" style={{ padding: '8px 4px', textAlign: 'center' }}>
-                没有匹配的问答
-              </div>
-            ) : (
-              filteredTurns.map(({ turn, matchedInAnswerOnly }) => (
-                <button
-                  key={turn.key}
-                  type="button"
-                  className={`chat-nav-item${displayActiveTurn === turn.turnNumber ? ' active' : ''}`}
-                  onClick={() => jumpToTurn(turn.turnNumber, true)}
+              <Menu open={menuOpen} onClose={() => setMenuOpen(false)} anchor={menuRef} align="end" label="这段对话">
+                <MenuItem
+                  icon="search"
+                  checked={navOpen}
+                  disabled={!turns.length}
+                  onSelect={() => {
+                    setNavOpen((v) => !v);
+                    setMemoryOpen(false);
+                  }}
                 >
-                  <span className="chat-turn-badge">Q{turn.turnNumber}</span>
-                  {turn.firstImagePage !== undefined && <span className="chat-nav-tag">p.{turn.firstImagePage + 1} 图</span>}
-                  <span className="chat-nav-summary">{turn.summary}</span>
-                  {matchedInAnswerOnly && <span className="chat-nav-tag hit">回答命中</span>}
+                  找一轮问答
+                </MenuItem>
+                <MenuItem disabled={!turns.length} onSelect={toggleCollapseAll}>
+                  {allCollapsed ? '展开全部回答' : '收起全部回答'}
+                </MenuItem>
+                <MenuItem
+                  icon="memory"
+                  checked={memoryOpen}
+                  note={chat.pinnedRules?.trim() ? '有要求' : undefined}
+                  onSelect={() => {
+                    setMemoryOpen((v) => !v);
+                    setNavOpen(false);
+                  }}
+                >
+                  记忆和要求
+                </MenuItem>
+                <MenuItem icon="settings" onSelect={() => openSettings('translate')}>
+                  问答设置
+                </MenuItem>
+                <MenuLine />
+                <MenuItem icon="trash" danger disabled={busy} onSelect={() => void removeChat()}>
+                  删除对话
+                </MenuItem>
+              </Menu>
+            </>
+          )}
+        </div>
+      )}
+
+      {memoryOpen && chat && (
+        <div className="drawer scroll">
+          <div className="line">
+            <label className="hint grow" htmlFor="chat-rules">
+              这段对话里，每次回答都要遵守的要求
+            </label>
+            <button type="button" className="tool sm" aria-label="关闭" onClick={() => setMemoryOpen(false)}>
+              <Icon name="close" size="sm" />
+            </button>
+          </div>
+          <textarea
+            id="chat-rules"
+            className="textarea"
+            rows={2}
+            placeholder="比如：推导不要跳步，先给结论再证明"
+            value={pinnedRules}
+            disabled={busy}
+            onChange={(e) => setPinnedDraft({ chatId: chat.id, value: e.target.value })}
+          />
+          <p className="hint">
+            {chat.memorySummary
+              ? `前 ${coveredTurns} 轮已经压成要点，提问时带上要点和最近一轮原文。`
+              : chatCompactionMode === 'instant'
+                ? '对话长一点以后，前面的问答会在本机压成要点，提问时带上要点和最近一轮原文。'
+                : '对话长了以后，会请模型在后台把前面的问答写成摘要，提问时带上摘要和最近一轮原文。'}
+          </p>
+          {chat.memorySummary && <div className="drawer-text scroll">{chat.memorySummary}</div>}
+          {(canCompact || chat.memorySummary) && (
+            <div className="line">
+              {canCompact && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy || compactingChatId !== null}
+                  onClick={() => void runCompaction(chat.id, messages, chat.memorySummary, coveredCount, true)}
+                >
+                  {compactingChatId === chat.id ? '正在压缩' : '现在就压缩'}
                 </button>
-              ))
-            )}
+              )}
+              {chat.memorySummary && (
+                <button type="button" className="btn quiet sm" disabled={busy} onClick={forget}>
+                  清空记忆
+                </button>
+              )}
+            </div>
+          )}
+          {trace && <p className="hint">{formatContextTraceSummary(trace)}</p>}
+        </div>
+      )}
+
+      {navOpen && turns.length > 0 && (
+        <div className="drawer">
+          <div className="search">
+            <Icon name="search" size="sm" />
+            <input autoFocus placeholder="找问过的、答过的" aria-label="找一轮问答" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} />
+            <button type="button" className="tool" aria-label="关闭" onClick={() => setNavOpen(false)}>
+              <Icon name="close" size="sm" />
+            </button>
+          </div>
+          <div className="drawer-list scroll">
+            {filteredTurns.map(({ turn, matchedInAnswerOnly }) => (
+              <button key={turn.key} type="button" className="row" aria-current={displayActiveTurn === turn.turnNumber || undefined} onClick={() => jumpToTurn(turn.turnNumber, true)}>
+                <span className="row-t">{turn.summary}</span>
+                {matchedInAnswerOnly && <small>回答里有</small>}
+              </button>
+            ))}
+            {!filteredTurns.length && <p className="hint">没有找到</p>}
           </div>
         </div>
       )}
 
-      <div className="chat-list-wrap">
-        <div
-          className="chat-list"
-          ref={listRef}
-          onScroll={onListScroll}
-          onMouseUp={() => setTimeout(captureChatSelection, 0)}
-        >
-          <div className="chat-list-inner" ref={listInnerRef}>
-          {displayMessages.length === 0 && !isStreaming && (
-            <div className="empty" style={{ paddingTop: 16 }}>
-              {subSession ? (
+      <div className="chat">
+        <div className="panel-body scroll" ref={listRef} onScroll={onListScroll} onMouseUp={() => setTimeout(captureChatSelection, 0)}>
+          <div ref={listInnerRef}>
+            {shown.length === 0 && !busy && (
+              <div className="empty">
+                <Icon name="chat" size="lg" />
                 <p>
-                  {subDepth === 1
-                    ? '已带入主会话上下文与所选内容，直接输入问题即可追问（退出后自动清空）。'
-                    : `已带入上层会话上下文与所选内容（第 ${subDepth} 层），直接输入问题即可追问（退出返回上一层并清空）。`}
+                  {subSession
+                    ? `${subDepth === 1 ? '前面的对话' : '上一层的对话'}和选中的内容已经带上了，直接问就行。`
+                    : chatMode === 'extended'
+                      ? '问这篇论文的任何问题。先依据原文回答，原文没讲的再补充背景知识。'
+                      : '只依据原文回答，原文没讲的会直说。'}
                 </p>
-              ) : (
-                <>
-                  <p>{chatMode === 'extended' ? '基于论文内容提问，并结合领域知识做补充分析。' : '严格仅依据论文原文回答，适合严谨核查。'}</p>
-                  <div className="quick-actions" style={{ justifyContent: 'center' }}>
-                    {QUICK.map((q) => (
-                      <button key={q.label} className="chip" onClick={() => void send(q.prompt, true)}>
-                        {q.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {displayTurns.map((turn) => (
-            <ChatTurnCard
-              key={turn.key}
-              turn={turn}
-              collapsed={!!collapsedKeys[turn.key]}
-              flashed={flashTurn === turn.turnNumber}
-              onToggleCollapse={toggleCollapseTurn}
-              onPreviewImg={setPreviewImg}
-            />
-          ))}
-          {isStreaming && <LiveStreamBubble channel={streamChannel} stage={streamStage} />}
-          {error && (
-            <div className="error-box">
-              {error}
-              {/尚未配置|切换为支持视觉的模型/.test(error) && (
-                <div style={{ marginTop: 8 }}>
-                  <button className="btn sm primary" onClick={() => openSettings('providers')}>
-                    去设置
-                  </button>
+              </div>
+            )}
+            {turns.map((turn) => (
+              <ChatTurnCard key={turn.key} turn={turn} collapsed={!!collapsed[turn.key]} flashed={flashTurn === turn.turnNumber} onToggleCollapse={toggleCollapseTurn} onPreviewImg={setPreviewImg} />
+            ))}
+            {busy && shown.at(-1)?.role === 'user' && <LiveAnswer channel={channel} reading={stage === 'context'} />}
+            {error && (
+              <div className="note-box err">
+                <Icon name="err" />
+                <div>
+                  {error}
+                  {/尚未配置|切换为支持视觉的模型/.test(error) && (
+                    <button type="button" className="btn sm" onClick={() => openSettings('providers')}>
+                      去设置
+                    </button>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            )}
           </div>
         </div>
-
-        {!subSession && showFloatNav && (
-          <div className="chat-float-nav" role="navigation" aria-label="问答快速跳转">
+        {showFloatNav && (
+          <div className="chat-nav" role="navigation" aria-label="在问答之间跳转">
             {turns.length >= 2 && (
               <>
-                <button
-                  type="button"
-                  className="chat-float-btn"
-                  disabled={displayActiveTurn <= 1}
-                  title="上一轮提问"
-                  onClick={() => jumpToTurn(Math.max(1, displayActiveTurn - 1))}
-                >
-                  ↑
+                <button type="button" className="tool sm" aria-label="上一个问题" data-tip="上一个问题" disabled={displayActiveTurn <= 1} onClick={() => jumpToTurn(Math.max(1, displayActiveTurn - 1))}>
+                  <Icon name="up" size="sm" />
                 </button>
-                <button
-                  type="button"
-                  className="chat-float-btn label"
-                  title="展开/收起问答目录"
-                  onClick={() => setNavOpen((v) => !v)}
-                >
-                  Q{displayActiveTurn}/{turns.length}
-                </button>
-                <button
-                  type="button"
-                  className="chat-float-btn"
-                  disabled={displayActiveTurn >= turns.length}
-                  title="下一轮提问"
-                  onClick={() => jumpToTurn(Math.min(turns.length, displayActiveTurn + 1))}
-                >
-                  ↓
+                <span className="num">
+                  {displayActiveTurn} / {turns.length}
+                </span>
+                <button type="button" className="tool sm" aria-label="下一个问题" data-tip="下一个问题" disabled={displayActiveTurn >= turns.length} onClick={() => jumpToTurn(Math.min(turns.length, displayActiveTurn + 1))}>
+                  <Icon name="down" size="sm" />
                 </button>
               </>
             )}
             {!isAtBottom && (
-              <button
-                type="button"
-                className={`chat-float-btn latest${isStreaming ? ' live' : ''}`}
-                title="回到底部最新内容"
-                onClick={() => scrollToBottom(true)}
-              >
-                {isStreaming ? '● 生成中 ↓' : '↓ 最新'}
+              <button type="button" className="btn quiet sm" onClick={() => scrollToBottom(true)}>
+                {busy ? '正在回答' : '回到最新'}
               </button>
             )}
           </div>
         )}
       </div>
 
-      <div className="chat-input">
-        {pendingImages.length > 0 && (
-          <>
-            <div className="chat-attachments">
-              {pendingImages.map((img, idx) => (
-                <div key={idx} className="chat-thumb">
-                  <button
-                    type="button"
-                    className="chat-thumb-btn"
-                    title="点击放大查看"
-                    onClick={() => setPreviewImg(img)}
-                  >
-                    <img src={imageDataUrl(img)} alt={`待发送图表 ${idx + 1}`} decoding="async" />
-                    {img.pageIndex !== undefined && <span className="chat-thumb-badge">p.{img.pageIndex + 1}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-thumb-rm"
-                    title="移除截图"
-                    aria-label="移除截图"
-                    onClick={() => setPendingImages((prev) => prev.filter((_, k) => k !== idx))}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="quick-actions">
-              {FIGURE_QUICK_PROMPTS.map((q) => (
-                <button key={q.label} className="chip" disabled={isStreaming} onClick={() => void send(q.prompt)}>
-                  <Icon name="sparkle" size={11} /> {q.label}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-        {!subSession && messages.length > 0 && pendingImages.length === 0 && (
-          <div className="quick-actions">
-            {QUICK.slice(0, 4).map((q) => (
-              <button key={q.label} className="chip" disabled={isStreaming} onClick={() => void send(q.prompt, true)}>
+      <div className="panel-foot">
+        {quick.length > 0 && (
+          <div className="chips">
+            {quick.map((q) => (
+              <button key={q.label} type="button" className="chip" disabled={busy} onClick={() => void send(q.prompt, q.full || undefined)}>
                 {q.label}
               </button>
             ))}
           </div>
         )}
-        <div className="chat-compose">
+        <div className="composer">
+          {pendingImages.length > 0 && (
+            <div className="shots">
+              {pendingImages.map((img, idx) => (
+                <div key={idx} className="shot-new">
+                  <button type="button" className="shot" aria-label="放大截图" onClick={() => setPreviewImg(img)}>
+                    <img src={imageDataUrl(img)} alt={`要发送的第 ${idx + 1} 张截图`} decoding="async" />
+                  </button>
+                  <button type="button" className="shot-x" aria-label="去掉这张截图" onClick={() => setPendingImages((prev) => prev.filter((_, k) => k !== idx))}>
+                    <Icon name="close" size="sm" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             ref={inputRef}
-            className="textarea"
-            placeholder={
-              pendingImages.length > 0
-                ? '针对截图提问，或点上方快捷分析…'
-                : chatMode === 'extended'
-                  ? '输入问题（Enter 发送，Shift+Enter 换行，支持粘贴截图）'
-                  : '按论文原文查证提问（Enter 发送，Shift+Enter 换行）'
-            }
+            aria-label="提问"
+            placeholder={pendingImages.length ? '问这张图' : subSession ? '接着问选中的内容' : '问这篇论文'}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => void onPasteImage(e)}
@@ -1687,148 +1265,59 @@ export function ChatPanel() {
               }
             }}
           />
-          <button
-            type="button"
-            className={`icon-btn${cropMode ? ' active' : ''}`}
-            disabled={!pdf || isStreaming}
-            title={cropMode ? '退出框选图表' : '框选图表提问（支持画框标注）'}
-            aria-label="框选图表提问"
-            onClick={toggleCropMode}
-          >
-            <Icon name="crop" size={16} />
-          </button>
-          {isStreaming ? (
-            <button type="button" className="icon-btn" title="停止" onClick={() => ctrlRef.current?.abort()}>
-              <Icon name="stop" />
+          <div>
+            <button type="button" className="tool" aria-label="框选图表提问" data-tip="框选图表提问，也可以直接粘贴截图" aria-pressed={cropMode} disabled={!pdf || busy} onClick={toggleCropMode}>
+              <Icon name="crop" />
             </button>
-          ) : (
-            <button
-              type="button"
-              className="icon-btn"
-              title="发送"
-              onClick={() => void send(input)}
-              disabled={!input.trim() && pendingImages.length === 0}
-            >
-              <Icon name="send" />
-            </button>
-          )}
-        </div>
-      </div>
-      {chatSel && (
-        <div
-          className={`chat-sel-toolbar${chatSel.below ? ' below' : ''}`}
-          style={{ left: chatSel.x, top: chatSel.y }}
-          role="toolbar"
-          aria-label="划词操作"
-          onMouseDown={(e) => e.preventDefault()}
-          onPointerDown={(e) => e.preventDefault()}
-          onTouchStart={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className="btn primary sm"
-            title="将选中内容用引号填入提问框"
-            onPointerDown={(e) => {
-              if (e.pointerType === 'mouse' && e.button !== 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              if (chatSelActedRef.current === chatSel) return;
-              chatSelActedRef.current = chatSel;
-              quoteIntoInput(chatSel.text);
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (chatSelActedRef.current === chatSel) return;
-              chatSelActedRef.current = chatSel;
-              quoteIntoInput(chatSel.text);
-            }}
-          >
-            <Icon name="sparkle" size={13} /> 提问
-          </button>
-          {subDepth < MAX_SUB_SESSION_DEPTH ? (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={isStreaming}
-              title={
-                subDepth === 0
-                  ? '开启临时子会话深入追问（自动带入当前上下文与所选内容，退出后静默删除）'
-                  : `继续开启第 ${subDepth + 1} 层临时子会话追问（退出后返回上一层并静默删除）`
-              }
-              onPointerDown={(e) => {
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                e.preventDefault();
-                e.stopPropagation();
-                if (chatSelActedRef.current === chatSel) return;
-                chatSelActedRef.current = chatSel;
-                enterSubSession(chatSel.text, chatSel.turnNumber);
-              }}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (chatSelActedRef.current === chatSel) return;
-                chatSelActedRef.current = chatSel;
-                enterSubSession(chatSel.text, chatSel.turnNumber);
-              }}
-            >
-              <Icon name="branch" size={13} /> 子会话
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn sm"
-              disabled
-              title="已达 100 层递归上限，无法再增加新的子会话"
-            >
-              无法再增加新的子会话
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            title="复制选中内容"
-            aria-label="复制选中内容"
-            onPointerDown={(e) => {
-              if (e.pointerType === 'mouse' && e.button !== 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              if (chatSelActedRef.current === chatSel) return;
-              chatSelActedRef.current = chatSel;
-              void navigator.clipboard.writeText(chatSel.text);
-              setChatSelState(null);
-              window.getSelection()?.removeAllRanges();
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (chatSelActedRef.current === chatSel) return;
-              chatSelActedRef.current = chatSel;
-              void navigator.clipboard.writeText(chatSel.text);
-              setChatSelState(null);
-              window.getSelection()?.removeAllRanges();
-            }}
-          >
-            <Icon name="copy" size={14} />
-          </button>
-        </div>
-      )}
-      {previewImg && (
-        <div className="img-lightbox" role="dialog" aria-modal="true" onClick={() => setPreviewImg(null)}>
-          <div className="img-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <div className="img-lightbox-head">
-              <span className="hint">
-                {previewImg.pageIndex !== undefined ? `第 ${previewImg.pageIndex + 1} 页 · 图表截图` : '图表截图'}
-                {previewImg.width && previewImg.height ? ` (${previewImg.width}×${previewImg.height})` : ''}
-              </span>
-              <button type="button" className="icon-btn sm-ico" title="关闭 (Esc)" onClick={() => setPreviewImg(null)}>
-                <Icon name="close" size={15} />
+            {busy ? (
+              <button type="button" className="send" aria-label="停止回答" data-tip="停止" onClick={() => ctrlRef.current?.abort()}>
+                <Icon name="stop" />
               </button>
-            </div>
-            <img src={imageDataUrl(previewImg)} alt="图表大图预览" />
+            ) : (
+              <button type="button" className="send" aria-label="发送" data-tip="发送 (Enter)" disabled={!input.trim() && !pendingImages.length} onClick={() => void send(input)}>
+                <Icon name="send" />
+              </button>
+            )}
           </div>
         </div>
+      </div>
+
+      {chatSel && (
+        <FloatingBar x={chatSel.x} top={chatSel.top} bottom={chatSel.bottom} label="选中的文字">
+          <TapButton className="tool" onTap={() => quoteIntoInput(chatSel.text)}>
+            引用提问
+          </TapButton>
+          <TapButton
+            className="tool"
+            data-tip={subDepth < MAX_SUB_SESSION_DEPTH ? '另开一段临时对话追问，退出就清空' : `已经 ${MAX_SUB_SESSION_DEPTH} 层，不能再开了`}
+            disabled={busy || subDepth >= MAX_SUB_SESSION_DEPTH}
+            onTap={() => enterSubSession(chatSel.text, chatSel.turn)}
+          >
+            子会话
+          </TapButton>
+          <TapButton
+            className="tool"
+            aria-label="复制"
+            data-tip="复制"
+            onTap={() => {
+              void navigator.clipboard.writeText(chatSel.text);
+              setChatSelState(null);
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            <Icon name="copy" />
+          </TapButton>
+        </FloatingBar>
       )}
+      <Dialog
+        open={!!previewImg}
+        onClose={() => setPreviewImg(null)}
+        size="lg"
+        className="shot-view"
+        title={previewImg?.pageIndex !== undefined ? `第 ${previewImg.pageIndex + 1} 页的截图` : '截图'}
+      >
+        {previewImg && <img src={imageDataUrl(previewImg)} alt="放大的截图" />}
+      </Dialog>
     </>
   );
 }

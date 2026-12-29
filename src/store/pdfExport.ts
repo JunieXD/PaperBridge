@@ -23,6 +23,7 @@ export interface PdfExportJob {
   to: number;
   fileName: string;
   autoDownload: boolean;
+  annotations?: PdfAnnotationOptions;
   status: 'running' | 'done' | 'error' | 'cancelled';
   msg: string;
   frac: number;
@@ -168,6 +169,7 @@ export const usePdfExport = create<PdfExportStore>()((set, get) => ({
       to,
       fileName,
       autoDownload,
+      annotations: opts.annotations,
       status: 'running',
       msg: '准备导出…',
       frac: 0,

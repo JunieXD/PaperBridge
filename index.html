@@ -62,10 +62,44 @@
         window.addEventListener('unhandledrejection', onEarlyRejection);
       })();
     </script>
+    <script>
+      // 用上一次的主题先上色，刷新时不会先闪一下别的颜色（由 src/theme/runtime.ts 存下来）
+      (function () {
+        try {
+          var saved = JSON.parse(window.localStorage.getItem('paperbridge-boot') || 'null');
+          var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var shot = saved && (saved.any || (dark ? saved.dark : saved.light));
+          if (!shot || typeof shot.css !== 'string') return;
+          var sheet = document.createElement('style');
+          sheet.id = 'pb-theme';
+          sheet.textContent = shot.css;
+          document.head.appendChild(sheet);
+          for (var name in shot.attrs) document.documentElement.setAttribute(name, shot.attrs[name]);
+        } catch (_) {
+          /* 没有存过，或者读不了：用下面写好的颜色 */
+        }
+      })();
+    </script>
     <style>
+      :root {
+        --boot-bg: #f5f6f8;
+        --boot-ink: #1d2129;
+        --boot-card: #ffffff;
+        --boot-line: #dcdfe6;
+        --boot-accent: #2563eb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --boot-bg: #1b1e23;
+          --boot-ink: #e6e8ec;
+          --boot-card: #22262d;
+          --boot-line: #30353e;
+          --boot-accent: #5b93f0;
+        }
+      }
       #pb-boot-splash {
-        min-height: 100dvh;
         min-height: 100vh;
+        min-height: 100dvh;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -73,35 +107,15 @@
         gap: 14px;
         padding: 24px;
         box-sizing: border-box;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-        background: #eaedf2;
-        color: #1f2937;
-      }
-      @media (prefers-color-scheme: dark) {
-        #pb-boot-splash {
-          background: #14161a;
-          color: #e5e7eb;
-        }
-        .pb-boot-card {
-          background: #1e2229 !important;
-          border-color: #2f3542 !important;
-          color: #e5e7eb !important;
-        }
-        .pb-boot-detail {
-          background: #14161a !important;
-          color: #cbd5e1 !important;
-        }
-        .pb-boot-btn-secondary {
-          background: #2b313c !important;
-          color: #e5e7eb !important;
-          border-color: #3f4756 !important;
-        }
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+        background: var(--bg, var(--boot-bg));
+        color: var(--ink, var(--boot-ink));
       }
       .pb-boot-spinner {
-        width: 28px;
-        height: 28px;
-        border: 3px solid rgba(59, 130, 246, 0.25);
-        border-top-color: #3b82f6;
+        width: 26px;
+        height: 26px;
+        border: 2.5px solid var(--fill-2, var(--boot-line));
+        border-top-color: var(--accent, var(--boot-accent));
         border-radius: 50%;
         animation: pb-spin 0.8s linear infinite;
       }
@@ -113,12 +127,11 @@
       .pb-boot-card {
         max-width: 440px;
         width: 100%;
-        padding: 20px;
-        border-radius: 12px;
-        background: #ffffff;
-        border: 1px solid #d1d5db;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+        padding: 22px 24px;
         box-sizing: border-box;
+        border-radius: var(--r-dialog, 14px);
+        background: var(--pop, var(--boot-card));
+        box-shadow: var(--sh-dialog, 0 0 0 1px var(--boot-line));
       }
       .pb-boot-title {
         margin: 0 0 8px;
@@ -127,21 +140,16 @@
       }
       .pb-boot-desc {
         margin: 0 0 12px;
-        font-size: 13px;
-        line-height: 1.5;
-        opacity: 0.85;
+        line-height: 1.6;
       }
       .pb-boot-detail {
         margin: 0 0 16px;
         padding: 10px 12px;
         border-radius: 8px;
-        background: #f3f4f6;
-        color: #374151;
-        font-size: 12px;
-        line-height: 1.5;
+        background: var(--fill, var(--boot-bg));
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
         word-break: break-word;
         white-space: pre-wrap;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       }
       .pb-boot-actions {
         display: flex;
@@ -149,18 +157,19 @@
         flex-wrap: wrap;
       }
       .pb-boot-btn {
-        border: 1px solid #2563eb;
-        background: #2563eb;
-        color: #ffffff;
-        border-radius: 8px;
-        padding: 8px 14px;
-        font-size: 13px;
+        height: 34px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: var(--r-btn, 8px);
+        background: var(--primary, var(--boot-accent));
+        color: var(--primary-ink, #ffffff);
+        font: inherit;
         cursor: pointer;
       }
       .pb-boot-btn-secondary {
-        border: 1px solid #cbd5e1;
-        background: #f8fafc;
-        color: #1f2937;
+        background: var(--second, var(--boot-line));
+        color: var(--second-ink, var(--boot-ink));
+        box-shadow: inset 0 0 0 var(--edge-w, 0) var(--edge, transparent);
       }
     </style>
   </head>
@@ -168,7 +177,7 @@
     <div id="root">
       <div id="pb-boot-splash" role="status" aria-live="polite">
         <div class="pb-boot-spinner" aria-hidden="true"></div>
-        <div style="font-size:14px;opacity:0.8;">PaperBridge 正在启动…</div>
+        <div>正在打开 PaperBridge</div>
       </div>
     </div>
     <script>

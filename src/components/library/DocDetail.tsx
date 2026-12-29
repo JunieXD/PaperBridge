@@ -1,539 +1,417 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useEffect, useRef, useState } from 'react';
-import { db, deleteDocument, listCollectionsSorted, type DocRecord, type ReadStatus } from '../../db/db';
+import { useRef, useState, type ReactNode } from 'react';
+import { db, type Collection, type DocRecord, type ReadStatus } from '../../db/db';
 import { formatCitation } from '../../library/citation';
-import { authorsToText, formatFullDateTime, STATUS_LABEL, textToAuthors } from '../../library/format';
-import {
-  addTags,
-  addToCollection,
-  attachPdfFile,
-  enrichMetadata,
-  fetchPdfForDoc,
-  flattenCollectionTree,
-  removeFromCollection,
-  removeTag,
-  restoreDocs,
-  setStarred,
-  setStatus,
-  trashDocs,
-  updateMeta,
-} from '../../library/service';
+import { authorName, authorsToText, formatFullDateTime, STATUS_LABEL, textToAuthors } from '../../library/format';
+import { addTags, attachPdfFile, deleteTrashed, enrichMetadata, fetchPdfForDoc, removeFromCollection, removeTag, restoreDocs, setStarred, setStatus, trashDocs, updateMeta } from '../../library/service';
 import type { ItemType, PaperMeta } from '../../library/types';
 import { openDocTab } from '../../lib/nav';
-import { download, exportDocPdf } from '../../services/export';
 import { LAYER_PANEL, useEscape } from '../../lib/useEscape';
-import { TAG_COLOR_HEX, useSettings } from '../../store/settings';
+import { exportDocPdf } from '../../services/export';
+import { useSettings } from '../../store/settings';
 import { useTabs } from '../../store/tabs';
-import { Icon } from '../Icon';
+import { confirmAction, toast } from '../../ui/feedback';
+import { Icon } from '../../ui/Icon';
+import { Menu, MenuItem, MenuLine } from '../../ui/Menu';
+import { Seg } from '../../ui/Seg';
+import { exportBib } from './cite';
+import { CollectionItems } from './DocMenu';
 
 const TYPE_LABEL: Record<ItemType, string> = {
   article: '期刊论文',
   conference: '会议论文',
   preprint: '预印本',
-  book: '书籍',
-  chapter: '书籍章节',
+  book: '书',
+  chapter: '书里的一章',
   thesis: '学位论文',
   report: '报告',
   other: '其他',
 };
+const SOURCE_LABEL = { pdf: 'PDF 里认出来的', crossref: 'Crossref', arxiv: 'arXiv', bibtex: '导入的题录', manual: '自己填的' };
 
-type CiteStyle = 'gbt7714' | 'apa' | 'bibtex';
-type InspectorTab = 'info' | 'notes';
-
-const DETAIL_WIDTH_KEY = 'paperbridge.detailWidth';
-function loadDetailWidth() {
-  try {
-    const v = Number(localStorage.getItem(DETAIL_WIDTH_KEY));
-    if (v >= 300 && v <= 560) return v;
-  } catch {
-    /* ignore */
-  }
-  return 376;
+export function DocDetail({ doc, open, collections, onClose }: { doc: DocRecord; open: boolean; collections: Collection[]; onClose: () => void }) {
+  const [editing, setEditing] = useState(false);
+  useEscape(
+    () => {
+      if ((document.activeElement as HTMLElement | null)?.closest('input, textarea, select')) return;
+      if (editing) setEditing(false);
+      else onClose();
+    },
+    LAYER_PANEL,
+    open,
+  );
+  return editing ? <Editor doc={doc} onDone={() => setEditing(false)} /> : <Summary doc={doc} collections={collections} onEdit={() => setEditing(true)} onClose={onClose} />;
 }
 
-export function DocDetail({ doc, onClose }: { doc: DocRecord; onClose: () => void }) {
-  const [draft, setDraft] = useState<PaperMeta>(doc.meta);
-  const [authorsText, setAuthorsText] = useState(authorsToText(doc.meta.authors));
-  const [dirty, setDirty] = useState(false);
+function Summary({ doc, collections, onEdit, onClose }: { doc: DocRecord; collections: Collection[]; onEdit: () => void; onClose: () => void }) {
   const [busy, setBusy] = useState('');
-  const [msg, setMsg] = useState('');
-  const [style, setStyle] = useState<CiteStyle>('gbt7714');
-  const [tagInput, setTagInput] = useState('');
-  const [tab, setTab] = useState<InspectorTab>('info');
-  const [width, setWidth] = useState(loadDetailWidth);
-  const [dragging, setDragging] = useState(false);
-  const startRef = useRef<{ x: number; w: number } | null>(null);
+  const [menu, setMenu] = useState<'cite' | 'more' | 'collection' | null>(null);
+  const [tag, setTag] = useState('');
+  const citeRef = useRef<HTMLButtonElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const colRef = useRef<HTMLButtonElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const isOpenInTab = useTabs((s) => s.tabs.some((t) => t.docId === doc.id));
+  const isOpen = useTabs((s) => s.tabs.some((t) => t.docId === doc.id));
   const tagColors = useSettings((s) => s.tagColors ?? {});
-  const collections = useLiveQuery(() => listCollectionsSorted(), []);
   const allTags = useLiveQuery(async () => [...new Set((await db.docs.toArray()).filter((d) => !d.deletedAt).flatMap((d) => d.tags))].sort(), []);
-  const docNotes = useLiveQuery(() => db.notes.where('docId').equals(doc.id).sortBy('pageIndex'), [doc.id]);
+  const notes = useLiveQuery(() => db.notes.where('docId').equals(doc.id).sortBy('pageIndex'), [doc.id]);
+  const { meta } = doc;
+  const inside = collections.filter((c) => doc.collectionIds.includes(c.id));
+  const toggle = (m: typeof menu) => setMenu((now) => (now === m ? null : m));
 
-  useEffect(() => {
-    if (!dragging) return;
-    const move = (e: PointerEvent) => {
-      const s = startRef.current;
-      if (!s) return;
-      setWidth(Math.max(300, Math.min(560, s.w + (s.x - e.clientX))));
-    };
-    const up = () => setDragging(false);
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    return () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-  }, [dragging]);
-
-  useEffect(() => {
-    if (dragging) return;
+  /** 要等一会儿的事：按钮上方显示在做什么，做完或出错都有提示 */
+  const run = async (what: string, fn: () => Promise<string>) => {
+    setBusy(what);
     try {
-      localStorage.setItem(DETAIL_WIDTH_KEY, String(Math.round(width)));
-    } catch {
-      /* ignore */
-    }
-  }, [dragging, width]);
-
-  // Reset the form when another doc is selected or the record changes underneath (e.g. enrichment).
-  const [shownFor, setShownFor] = useState({ id: doc.id, updatedAt: doc.updatedAt });
-  if (shownFor.id !== doc.id || (!dirty && shownFor.updatedAt !== doc.updatedAt)) {
-    if (shownFor.id !== doc.id) setMsg('');
-    setShownFor({ id: doc.id, updatedAt: doc.updatedAt });
-    setDraft(doc.meta);
-    setAuthorsText(authorsToText(doc.meta.authors));
-    setDirty(false);
-  }
-
-  useEscape(() => {
-    if (!(document.activeElement as HTMLElement | null)?.closest('input,textarea,select')) onClose();
-  }, LAYER_PANEL);
-
-  const patch = (p: Partial<PaperMeta>) => {
-    setDraft((d) => ({ ...d, ...p }));
-    setDirty(true);
-  };
-
-  const save = async () => {
-    await updateMeta(doc.id, { ...draft, authors: textToAuthors(authorsText) });
-    setDirty(false);
-    setMsg('已保存');
-  };
-
-  const run = async (label: string, fn: () => Promise<string | void>) => {
-    setBusy(label);
-    setMsg('');
-    try {
-      const r = await fn();
-      if (r) setMsg(r);
+      toast(await fn());
     } catch (e) {
-      setMsg(`${label}失败：${(e as Error).message}`);
+      toast(`${what}没成：${(e as Error).message}`, 'err');
     } finally {
       setBusy('');
     }
   };
-
-  const citation = formatCitation({ ...doc.meta }, style);
-  const noteCount = docNotes?.length ?? 0;
+  const getPdf = () =>
+    run('下载 PDF', async () => {
+      if (!(await fetchPdfForDoc(doc.id, undefined, setBusy))) throw new Error('网上没有能直接下载的，自己附加一份吧');
+      return 'PDF 下载好了';
+    });
+  const copy = (style: 'gbt7714' | 'apa' | 'bibtex') => {
+    void navigator.clipboard.writeText(formatCitation(meta, style));
+    toast('引用已复制');
+  };
+  const addTag = () => {
+    if (!tag.trim()) return;
+    void addTags([doc.id], tag.split(/[,，]/));
+    setTag('');
+  };
+  const trash = async () => {
+    useTabs.getState().closeTab(doc.id);
+    onClose();
+    await trashDocs([doc.id]);
+    toast('移到回收站了', 'trash');
+  };
+  const destroy = async () => {
+    if (!(await confirmAction({ title: '彻底删除这篇论文？', body: `「${doc.title}」的 PDF、笔记和翻译缓存一起删，找不回来。`, confirm: '彻底删除', danger: true }))) return;
+    onClose();
+    await deleteTrashed([doc.id]);
+  };
+  const start = doc.status === 'unread' ? '开始读' : doc.status === 'done' ? '再看一遍' : isOpen ? '接着读' : `接着读，第 ${doc.lastPage + 1} 页`;
+  const facts: [string, ReactNode][] = [
+    ['类型', TYPE_LABEL[meta.type]],
+    ['卷期页', [meta.volume && `${meta.volume} 卷`, meta.issue && `${meta.issue} 期`, meta.pages && `${meta.pages} 页`].filter(Boolean).join('，')],
+    ['出版', meta.publisher],
+    [
+      'DOI',
+      meta.doi && (
+        <a href={`https://doi.org/${meta.doi}`} target="_blank" rel="noreferrer">
+          {meta.doi}
+        </a>
+      ),
+    ],
+    [
+      'arXiv',
+      meta.arxivId && (
+        <a href={`https://arxiv.org/abs/${meta.arxivId}`} target="_blank" rel="noreferrer">
+          {meta.arxivId}
+        </a>
+      ),
+    ],
+    [
+      '网址',
+      meta.url && /^https?:/i.test(meta.url) ? (
+        <a href={meta.url} target="_blank" rel="noreferrer">
+          {meta.url}
+        </a>
+      ) : (
+        meta.url
+      ),
+    ],
+    ['文件', doc.hasPdf && `${doc.fileName || 'PDF'}，${(doc.size / 1048576).toFixed(1)} MB`],
+    ['添加', formatFullDateTime(doc.addedAt)],
+    ['最近打开', doc.lastOpenedAt ? formatFullDateTime(doc.lastOpenedAt) : '还没打开过'],
+    ['题录', SOURCE_LABEL[doc.metaSource]],
+  ];
 
   return (
-    <aside className="lib-detail" style={{ width }}>
-      <div
-        className={`pane-resizer left${dragging ? ' dragging' : ''}`}
-        onPointerDown={(e) => {
-          startRef.current = { x: e.clientX, w: width };
-          setDragging(true);
-          e.preventDefault();
-        }}
-      />
-      <div className="detail-head">
-        <button
-          className={`star${doc.starred ? ' on' : ''}`}
-          title={doc.starred ? '取消星标' : '星标'}
-          onClick={() => void setStarred([doc.id], !doc.starred)}
-        >
-          {doc.starred ? '★' : '☆'}
+    <>
+      <header className="pane-head">
+        <Seg<ReadStatus> label="阅读状态" value={doc.status} onChange={(s) => void setStatus([doc.id], s)} options={(['unread', 'reading', 'done'] as const).map((s) => ({ value: s, label: STATUS_LABEL[s] }))} />
+        <span className="grow" />
+        <button type="button" className="tool star" aria-label={doc.starred ? '去掉星标' : '加星标'} data-tip={doc.starred ? '去掉星标' : '加星标'} aria-pressed={doc.starred} onClick={() => void setStarred([doc.id], !doc.starred)}>
+          <Icon name="star" on={doc.starred} />
         </button>
-        <select className="select sm" value={doc.status} onChange={(e) => void setStatus([doc.id], e.target.value as ReadStatus)}>
-          {Object.entries(STATUS_LABEL).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
-        <div className="spacer" />
-        {!doc.deletedAt &&
-          (doc.hasPdf ? (
+        <button type="button" className="tool" aria-label="收起详情" data-tip="收起 (Esc)" onClick={onClose}>
+          <Icon name="close" />
+        </button>
+      </header>
+      <div className="info scroll">
+        <h2>{doc.title}</h2>
+        <p className="dim">{[meta.authors.map(authorName).join('、'), [meta.venue, meta.year].filter(Boolean).join(' '), doc.pageCount > 0 && `${doc.pageCount} 页`].filter(Boolean).join('，')}</p>
+        <div className="line info-go">
+          {doc.deletedAt ? (
+            <button type="button" className="btn primary grow" onClick={() => void restoreDocs([doc.id]).then(onClose)}>
+              放回文库
+            </button>
+          ) : doc.hasPdf ? (
+            <button type="button" className="btn primary grow" onClick={(e) => openDocTab(doc.id, { title: doc.title, background: e.ctrlKey || e.metaKey })}>
+              {start}
+            </button>
+          ) : (
             <>
-              <button
-                className="btn sm"
-                disabled={!!busy}
-                onClick={() =>
-                  void run('下载 PDF', async () => {
-                    await exportDocPdf(doc, (m) => setBusy(m));
-                    return '已开始下载 PDF';
-                  })
-                }
-                title="下载原文 PDF 到本地"
-              >
-                <Icon name="download" size={13} /> 下载
+              <button type="button" className="btn primary grow" disabled={!!busy || !(meta.doi || meta.arxivId || meta.url)} onClick={() => void getPdf()}>
+                下载 PDF
               </button>
-              <button
-                className="btn sm primary"
-                onClick={(e) => openDocTab(doc.id, { title: doc.title, background: e.ctrlKey || e.metaKey })}
-                title="在标签页打开阅读（Ctrl+点击在后台打开）"
-              >
-                <Icon name="book" size={13} /> {isOpenInTab ? '切换标签' : '阅读'}
+              <button type="button" className="btn" disabled={!!busy} onClick={() => fileRef.current?.click()}>
+                自己附加
               </button>
             </>
-          ) : (
-            <button
-              className="btn sm primary"
-              disabled={!!busy || (!doc.meta.doi && !doc.meta.arxivId && !doc.meta.url)}
-              onClick={() =>
-                void run('获取 PDF', async () =>
-                  (await fetchPdfForDoc(doc.id, undefined, (m) => setBusy(`获取 PDF：${m}`)))
-                    ? '已获取 PDF'
-                    : '没有找到可直接下载的开放获取 PDF，请手动附加。',
-                )
-              }
-            >
-              获取 PDF
-            </button>
-          ))}
-        <button className="icon-btn sm-ico" title="关闭 (Esc)" onClick={onClose}>
-          <Icon name="close" size={15} />
-        </button>
-      </div>
-
-      {/* Zotero 7 inspector sub-tabs */}
-      <div className="inspector-tabs">
-        <button className={tab === 'info' ? 'active' : ''} onClick={() => setTab('info')}>
-          信息
-        </button>
-        <button className={tab === 'notes' ? 'active' : ''} onClick={() => setTab('notes')}>
-          笔记 {noteCount > 0 && <span className="badge">{noteCount}</span>}
-        </button>
-      </div>
-
-      {tab === 'notes' ? (
-        <div className="detail-body">
-          {noteCount === 0 ? (
-            <div className="empty" style={{ padding: '28px 8px' }}>
-              <Icon name="highlight" size={24} />
-              <p className="hint" style={{ marginTop: 8 }}>
-                这篇文献还没有高亮或批注。打开阅读后选中文字即可记录。
-              </p>
-            </div>
-          ) : (
-            docNotes?.map((n) => (
-              <div
-                key={n.id}
-                className={`note ${n.color}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => openDocTab(doc.id, { title: doc.title, page: n.pageIndex + 1 })}
-                style={{ cursor: 'pointer' }}
-                title="点击跳转到对应页"
-              >
-                <div className="row" style={{ marginBottom: 4 }}>
-                  <span className="badge">p.{n.pageIndex + 1}</span>
-                  <span className="hint">{new Date(n.createdAt).toLocaleDateString()}</span>
-                </div>
-                <div className="quote">{n.quote}</div>
-                {n.translation && <div className="tr">{n.translation}</div>}
-                {n.comment && <div style={{ marginTop: 6, fontSize: 12.5 }}>{n.comment}</div>}
-              </div>
-            ))
           )}
+          <button ref={citeRef} type="button" className="btn" aria-haspopup="menu" aria-expanded={menu === 'cite'} onClick={() => toggle('cite')}>
+            引用
+          </button>
+          <button ref={moreRef} type="button" className="tool" aria-label="更多" data-tip="更多" aria-haspopup="menu" aria-expanded={menu === 'more'} onClick={() => toggle('more')}>
+            <Icon name="more" />
+          </button>
         </div>
-      ) : (
-        <div className="detail-body">
-          {(busy || msg) && (
-            <div className={msg.includes('失败') ? 'error-box' : 'hint'} style={{ marginBottom: 10 }}>
-              {busy && <span className="spinner" />} {busy ? `${busy}…` : msg}
-            </div>
+        <Menu open={menu === 'cite'} onClose={() => setMenu(null)} anchor={citeRef} align="end" label="引用">
+          <MenuItem icon="copy" onSelect={() => copy('gbt7714')}>
+            复制 GB/T 7714
+          </MenuItem>
+          <MenuItem icon="copy" onSelect={() => copy('apa')}>
+            复制 APA
+          </MenuItem>
+          <MenuItem icon="copy" onSelect={() => copy('bibtex')}>
+            复制 BibTeX
+          </MenuItem>
+          <MenuItem icon="download" onSelect={() => exportBib([doc])}>
+            下载 BibTeX
+          </MenuItem>
+          <MenuLine />
+          <p className="menu-cite">{formatCitation(meta, 'gbt7714')}</p>
+        </Menu>
+        <Menu open={menu === 'more'} onClose={() => setMenu(null)} anchor={moreRef} align="end" label="更多">
+          <MenuItem icon="edit" onSelect={onEdit}>
+            改题录
+          </MenuItem>
+          <MenuItem
+            icon="refresh"
+            disabled={!!busy || !(meta.doi || meta.arxivId)}
+            title="按 DOI 或 arXiv 编号去查，会盖掉现在的内容"
+            onSelect={() =>
+              void run('查题录', async () => {
+                if (!(await enrichMetadata(doc.id, { force: true }))) throw new Error('没查到更多信息');
+                return '题录更新了';
+              })
+            }
+          >
+            上网查题录
+          </MenuItem>
+          <MenuLine />
+          <MenuItem icon="upload" onSelect={() => fileRef.current?.click()}>
+            {doc.hasPdf ? '换一份 PDF' : '附加 PDF'}
+          </MenuItem>
+          {doc.hasPdf && (
+            <MenuItem icon="download" disabled={!!busy} onSelect={() => void run('下载 PDF', async () => (await exportDocPdf(doc, setBusy), '开始下载了'))}>
+              下载 PDF
+            </MenuItem>
           )}
+          <MenuLine />
+          {doc.deletedAt ? (
+            <MenuItem icon="trash" danger onSelect={() => void destroy()}>
+              彻底删除
+            </MenuItem>
+          ) : (
+            <MenuItem icon="trash" danger onSelect={() => void trash()}>
+              移到回收站
+            </MenuItem>
+          )}
+        </Menu>
+        {busy && (
+          <p className="line hint">
+            <span className="spin" />
+            {busy}
+          </p>
+        )}
 
-          <details className="inspector-sec" open>
-            <summary>基本信息</summary>
-            <div className="inspector-sec-body">
-              <div className="field">
-                <label>标题</label>
-                <textarea className="textarea" rows={2} value={draft.title} onChange={(e) => patch({ title: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>作者（每位「姓, 名」，用分号分隔）</label>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  value={authorsText}
-                  onChange={(e) => {
-                    setAuthorsText(e.target.value);
-                    setDirty(true);
-                  }}
-                />
-              </div>
-              <div className="grid3">
-                <div className="field">
-                  <label>类型</label>
-                  <select className="select" value={draft.type} onChange={(e) => patch({ type: e.target.value as ItemType })}>
-                    {Object.entries(TYPE_LABEL).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>年份</label>
-                  <input
-                    className="input"
-                    inputMode="numeric"
-                    value={draft.year ?? ''}
-                    onChange={(e) => patch({ year: Number(e.target.value.replace(/\D/g, '')) || undefined })}
-                  />
-                </div>
-                <div className="field">
-                  <label>页码</label>
-                  <input className="input" value={draft.pages ?? ''} onChange={(e) => patch({ pages: e.target.value || undefined })} />
-                </div>
-              </div>
-              <div className="field">
-                <label>期刊 / 会议</label>
-                <input className="input" value={draft.venue ?? ''} onChange={(e) => patch({ venue: e.target.value || undefined })} />
-              </div>
-              <div className="grid3">
-                <div className="field">
-                  <label>卷</label>
-                  <input className="input" value={draft.volume ?? ''} onChange={(e) => patch({ volume: e.target.value || undefined })} />
-                </div>
-                <div className="field">
-                  <label>期</label>
-                  <input className="input" value={draft.issue ?? ''} onChange={(e) => patch({ issue: e.target.value || undefined })} />
-                </div>
-                <div className="field">
-                  <label>出版社</label>
-                  <input className="input" value={draft.publisher ?? ''} onChange={(e) => patch({ publisher: e.target.value || undefined })} />
-                </div>
-              </div>
-              <div className="grid2">
-                <div className="field">
-                  <label>DOI</label>
-                  <input className="input" value={draft.doi ?? ''} onChange={(e) => patch({ doi: e.target.value.trim() || undefined })} />
-                </div>
-                <div className="field">
-                  <label>arXiv</label>
-                  <input className="input" value={draft.arxivId ?? ''} onChange={(e) => patch({ arxivId: e.target.value.trim() || undefined })} />
-                </div>
-              </div>
-              <div className="field">
-                <label>网址</label>
-                <input className="input" value={draft.url ?? ''} onChange={(e) => patch({ url: e.target.value.trim() || undefined })} />
-              </div>
-              <div className="row" style={{ marginTop: 4 }}>
-                <button className="btn sm primary" disabled={!dirty} onClick={() => void save()}>
-                  保存元数据
-                </button>
-                {dirty && (
-                  <button className="btn sm ghost" onClick={() => setShownFor({ id: '', updatedAt: 0 })}>
-                    放弃修改
-                  </button>
-                )}
-                <div className="spacer" />
-                <button
-                  className="btn sm"
-                  disabled={!!busy || (!doc.meta.doi && !doc.meta.arxivId)}
-                  title="根据 DOI / arXiv 编号从 Crossref / arXiv 获取元数据（会覆盖当前内容）"
-                  onClick={() => void run('在线补全', async () => ((await enrichMetadata(doc.id, { force: true })) ? '已从在线数据库更新' : '没有找到更多信息'))}
-                >
-                  <Icon name="refresh" size={12} /> 在线补全
-                </button>
-              </div>
-            </div>
+        {meta.abstract && (
+          <details className="fold" open>
+            <summary>
+              <Icon name="next" size="sm" />
+              <span>摘要</span>
+            </summary>
+            <p className="prose">{meta.abstract}</p>
           </details>
+        )}
 
-          <details className="inspector-sec">
-            <summary>摘要</summary>
-            <div className="inspector-sec-body">
-              <textarea
-                className="textarea"
-                rows={5}
-                placeholder="暂无摘要…"
-                value={draft.abstract ?? ''}
-                onChange={(e) => patch({ abstract: e.target.value || undefined })}
-              />
-            </div>
-          </details>
-
-          <details className="inspector-sec" open>
-            <summary>标签与分类</summary>
-            <div className="inspector-sec-body">
-              <div className="field">
-                <label>标签</label>
-                <div className="tag-chips">
-                  {doc.tags.map((t) => (
-                    <span key={t} className="tag-chip">
-                      {tagColors[t] && <span className="tag-color-dot sm" style={{ background: TAG_COLOR_HEX[tagColors[t]] }} />}
-                      {t}
-                      <button onClick={() => void removeTag([doc.id], t)} title="移除">
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    className="tag-input"
-                    list="all-tags"
-                    placeholder="+ 标签"
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.key === 'Enter' || e.key === ',') && tagInput.trim()) {
-                        e.preventDefault();
-                        void addTags([doc.id], [tagInput]);
-                        setTagInput('');
-                      }
-                    }}
-                  />
-                  <datalist id="all-tags">
-                    {allTags?.filter((t) => !doc.tags.includes(t)).map((t) => <option key={t} value={t} />)}
-                  </datalist>
-                </div>
-              </div>
-
-              {collections && collections.length > 0 && (
-                <div className="field" style={{ marginBottom: 0 }}>
-                  <label>分类</label>
-                  <div className="tag-chips">
-                    {flattenCollectionTree(collections).map(({ col: c, depth }) => {
-                      const on = doc.collectionIds.includes(c.id);
-                      return (
-                        <button
-                          key={c.id}
-                          className={`tag-chip clickable${on ? ' active' : ''}`}
-                          onClick={() => void (on ? removeFromCollection([doc.id], c.id) : addToCollection([doc.id], c.id))}
-                        >
-                          {on ? '✓ ' : ''}
-                          {depth > 0 ? `${'› '.repeat(depth)}` : ''}
-                          {c.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </details>
-
-          <details className="inspector-sec" open>
-            <summary>引用</summary>
-            <div className="inspector-sec-body">
-              <div className="row" style={{ marginBottom: 4 }}>
-                {(['gbt7714', 'apa', 'bibtex'] as CiteStyle[]).map((s) => (
-                  <button key={s} className={`chip${style === s ? ' active' : ''}`} onClick={() => setStyle(s)}>
-                    {s === 'gbt7714' ? 'GB/T 7714' : s === 'apa' ? 'APA' : 'BibTeX'}
-                  </button>
-                ))}
-                <div className="spacer" />
-                <button className="btn sm" onClick={() => (void navigator.clipboard.writeText(citation), setMsg('引用已复制'))}>
-                  <Icon name="copy" size={12} /> 复制
-                </button>
-              </div>
-              <pre className="citation">{citation}</pre>
-            </div>
-          </details>
-
-          <details className="inspector-sec" open>
-            <summary>附件与操作</summary>
-            <div className="inspector-sec-body">
-              <div className="detail-facts hint">
-                {doc.hasPdf && (
-                  <div>
-                    PDF：{doc.fileName || '—'} · {doc.pageCount} 页 · {(doc.size / 1048576).toFixed(1)} MB
-                  </div>
-                )}
-                <div>导入时间：{formatFullDateTime(doc.addedAt) || '—'}</div>
-                <div>
-                  最后打开：{doc.lastOpenedAt ? formatFullDateTime(doc.lastOpenedAt) : '尚未打开'} · 笔记 {noteCount} 条
-                </div>
-                <div>元数据来源：{{ pdf: 'PDF 自动识别', crossref: 'Crossref', arxiv: 'arXiv', bibtex: 'BibTeX 导入', manual: '手动编辑' }[doc.metaSource]}</div>
-              </div>
-
-              <div className="row" style={{ flexWrap: 'wrap', marginTop: 10 }}>
-                <button className="btn sm" onClick={() => fileRef.current?.click()}>
-                  {doc.hasPdf ? '替换 PDF' : '附加 PDF'}
-                </button>
-                {doc.hasPdf && (
-                  <button
-                    className="btn sm"
-                    disabled={!!busy}
-                    onClick={() =>
-                      void run('下载 PDF', async () => {
-                        await exportDocPdf(doc, (m) => setBusy(m));
-                        return '已开始下载 PDF';
-                      })
-                    }
-                  >
-                    <Icon name="download" size={12} /> 下载 PDF
-                  </button>
-                )}
-                <button className="btn sm" onClick={() => download(`${doc.title}.bib`, formatCitation(doc.meta, 'bibtex'), 'text/plain;charset=utf-8')}>
-                  导出 .bib
-                </button>
-                <div className="spacer" />
-                {doc.deletedAt ? (
-                  <>
-                    <button
-                      className="btn sm primary"
-                      onClick={() => {
-                        void restoreDocs([doc.id]);
-                        onClose();
-                      }}
-                    >
-                      还原文献
-                    </button>
-                    <button
-                      className="btn sm danger"
-                      onClick={() => {
-                        if (confirm(`永久删除《${doc.title}》及其笔记、翻译缓存？此操作不可撤销。`)) {
-                          void deleteDocument(doc.id);
-                          onClose();
-                        }
-                      }}
-                    >
-                      彻底删除
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="btn sm danger"
-                    onClick={() => {
-                      useTabs.getState().closeTab(doc.id);
-                      void trashDocs([doc.id]);
-                      onClose();
-                    }}
-                  >
-                    移入回收站
-                  </button>
-                )}
-              </div>
-            </div>
-          </details>
-
+        <h3>标签</h3>
+        <div className="chips">
+          {doc.tags.map((t) => (
+            <span key={t} className="chip">
+              <i className="dot" data-c={tagColors[t]} />
+              {t}
+              <button type="button" aria-label={`去掉 ${t}`} onClick={() => void removeTag([doc.id], t)}>
+                <Icon name="close" size="sm" />
+              </button>
+            </span>
+          ))}
           <input
-            ref={fileRef}
-            type="file"
-            accept="application/pdf,.pdf"
-            hidden
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (f) void run('附加 PDF', async () => (await attachPdfFile(doc.id, f), 'PDF 已附加'));
+            className="chip chip-new"
+            list="pb-tags"
+            aria-label="加标签"
+            placeholder="加标签"
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            onBlur={addTag}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== ',')) return;
+              e.preventDefault();
+              addTag();
             }}
           />
+          <datalist id="pb-tags">{allTags?.filter((t) => !doc.tags.includes(t)).map((t) => <option key={t} value={t} />)}</datalist>
         </div>
-      )}
-    </aside>
+
+        <h3>分类</h3>
+        <div className="chips">
+          {inside.map((c) => (
+            <span key={c.id} className="chip">
+              {c.name}
+              <button type="button" aria-label={`从 ${c.name} 里拿出来`} onClick={() => void removeFromCollection([doc.id], c.id)}>
+                <Icon name="close" size="sm" />
+              </button>
+            </span>
+          ))}
+          <button ref={colRef} type="button" className="chip chip-new" aria-haspopup="menu" aria-expanded={menu === 'collection'} onClick={() => toggle('collection')}>
+            放进分类
+          </button>
+          <Menu open={menu === 'collection'} onClose={() => setMenu(null)} anchor={colRef} label="放进分类">
+            <CollectionItems ids={[doc.id]} collections={collections} inside={doc.collectionIds} onDone={() => setMenu(null)} />
+          </Menu>
+        </div>
+
+        <h3>笔记{notes && notes.length > 0 && <small className="num">{notes.length}</small>}</h3>
+        {notes?.length ? (
+          <div className="stack">
+            {notes.map((n) => (
+              <button key={n.id} type="button" className="note" data-c={n.color} title="打开论文，跳到这里" onClick={() => openDocTab(doc.id, { title: doc.title, page: n.pageIndex + 1 })}>
+                <span className="quote">{n.quote}</span>
+                {n.translation && <span className="note-tr">{n.translation}</span>}
+                {n.comment && <span className="note-mine">{n.comment}</span>}
+                <small>第 {n.pageIndex + 1} 页</small>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="hint">还没有。读的时候选中一句话，就能划线、写想法。</p>
+        )}
+
+        <h3>题录</h3>
+        <dl className="facts">
+          {facts
+            .filter(([, v]) => v)
+            .map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+        </dl>
+        <button type="button" className="btn quiet sm" onClick={onEdit}>
+          改题录
+        </button>
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void run('附加 PDF', async () => (await attachPdfFile(doc.id, f), 'PDF 放进来了'));
+        }}
+      />
+    </>
+  );
+}
+
+const FIELDS: { key: 'venue' | 'volume' | 'issue' | 'pages' | 'publisher' | 'doi' | 'arxivId' | 'url'; label: string; wide?: boolean }[] = [
+  { key: 'venue', label: '期刊或会议', wide: true },
+  { key: 'volume', label: '卷' },
+  { key: 'issue', label: '期' },
+  { key: 'pages', label: '页码' },
+  { key: 'publisher', label: '出版社' },
+  { key: 'doi', label: 'DOI' },
+  { key: 'arxivId', label: 'arXiv 编号' },
+  { key: 'url', label: '网址', wide: true },
+];
+
+function Editor({ doc, onDone }: { doc: DocRecord; onDone: () => void }) {
+  // 只记改过的几项。没改的一直跟着这篇论文走：正改着的时候，上网查到的、别的设备同步来的新题录不会被旧的盖回去
+  const [edits, setEdits] = useState<Partial<PaperMeta>>({});
+  const [authorsEdit, setAuthors] = useState<string | null>(null);
+  const draft: PaperMeta = { ...doc.meta, ...edits };
+  const authors = authorsEdit ?? authorsToText(doc.meta.authors);
+  const patch = (p: Partial<PaperMeta>) => setEdits((d) => ({ ...d, ...p }));
+  return (
+    <form
+      className="info-edit"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = Object.fromEntries(FIELDS.filter((f) => f.key in edits).map((f) => [f.key, edits[f.key]?.trim() || undefined]));
+        void updateMeta(doc.id, { ...edits, ...trimmed, ...(authorsEdit !== null && { authors: textToAuthors(authorsEdit) }) }).then(() => {
+          toast('题录保存了');
+          onDone();
+        });
+      }}
+    >
+      <header className="pane-head">
+        <b>改题录</b>
+      </header>
+      <div className="info scroll form">
+        <label className="field">
+          <span>标题</span>
+          <textarea className="textarea" rows={3} value={draft.title} onChange={(e) => patch({ title: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>作者，写成“姓, 名”，几个人用分号分开</span>
+          <textarea className="textarea" rows={3} value={authors} onChange={(e) => setAuthors(e.target.value)} />
+        </label>
+        <div className="cols">
+          <label className="field">
+            <span>类型</span>
+            <select className="select" value={draft.type} onChange={(e) => patch({ type: e.target.value as ItemType })}>
+              {Object.entries(TYPE_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>年份</span>
+            <input className="input" inputMode="numeric" value={draft.year ?? ''} onChange={(e) => patch({ year: Number(e.target.value.replace(/\D/g, '')) || undefined })} />
+          </label>
+          {FIELDS.map((f) => (
+            <label key={f.key} className={`field${f.wide ? ' wide' : ''}`}>
+              <span>{f.label}</span>
+              <input className="input" value={draft[f.key] ?? ''} onChange={(e) => patch({ [f.key]: e.target.value || undefined })} />
+            </label>
+          ))}
+        </div>
+        <label className="field">
+          <span>摘要</span>
+          <textarea className="textarea" rows={7} value={draft.abstract ?? ''} onChange={(e) => patch({ abstract: e.target.value || undefined })} />
+        </label>
+      </div>
+      <footer className="line">
+        <button type="submit" className="btn primary">
+          保存
+        </button>
+        <button type="button" className="btn quiet" onClick={onDone}>
+          取消
+        </button>
+      </footer>
+    </form>
   );
 }

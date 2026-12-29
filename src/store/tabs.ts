@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import { maxWarmPdfs } from '../lib/perf';
 import type { PDFDocumentProxy, PDFLoadingTask } from '../pdf/loader';
 import type { PageDiag } from '../pdfout/translatePdf';
-import type { PageState, ParaState, SideTab, ViewMode } from './reader';
+import type { FitMode, PageState, ParaState, SideTab, ViewMode } from './reader';
 
 export interface OpenTab {
   docId: string;
@@ -21,10 +21,11 @@ export type ActiveView =
 export interface ReaderSnapshot {
   currentPage: number;
   scale: number;
-  fitWidth?: boolean;
+  fit?: FitMode;
   viewMode: ViewMode;
   sideTab: SideTab;
   sideOpen: boolean;
+  setAside?: { side: boolean; outline: boolean } | null;
   pageStates: Record<number, PageState>;
   pageDiags?: Record<number, PageDiag>;
   paraStates: Record<string, ParaState>;

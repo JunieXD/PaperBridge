@@ -1,6 +1,6 @@
 import { useTabs } from '../store/tabs';
 
-export type SettingsSection = 'providers' | 'translate' | 'prompts' | 'sync' | 'proxy' | 'general' | 'data';
+export type SettingsSection = 'look' | 'providers' | 'translate' | 'prompts' | 'sync' | 'proxy' | 'data' | 'about';
 
 export function navigate(hash: string) {
   const docMatch = hash.match(/^#\/doc\/([^/?]+)(?:\?(.*))?/);

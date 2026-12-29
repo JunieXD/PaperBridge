@@ -24,6 +24,8 @@
     "desktop:mac": "pnpm build && pnpm -C desktop dist:mac"
   },
   "dependencies": {
+    "@fontsource-variable/roboto": "^6.0.1",
+    "@fontsource-variable/stix-two-text": "^6.0.1",
     "@pdf-lib/fontkit": "^1.1.1",
     "blueimp-md5": "^2.19.0",
     "dexie": "^4.4.7",
@@ -42,6 +44,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@material/material-color-utilities": "0.3.0",
     "@types/blueimp-md5": "^2.18.2",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",

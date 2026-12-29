@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { isTranslatable } from '../../pdf/paragraphs';
 import type { Paragraph } from '../../pdf/types';
 import { summarizeDiagnostics, type DiagnosticIssue, type IssueKind } from '../../pdfout/diagnostics';
@@ -20,7 +20,9 @@ import {
   unlockParagraphTranslation,
 } from '../../services/fulltext';
 import { useReader } from '../../store/reader';
-import { Icon } from '../Icon';
+import { toast } from '../../ui/feedback';
+import { Icon } from '../../ui/Icon';
+import { Menu, MenuItem, MenuLine } from '../../ui/Menu';
 import { LangBar } from './TranslatePanel';
 
 export function ParallelPanel() {
@@ -33,165 +35,115 @@ export function ParallelPanel() {
   const paraStates = useReader((s) => s.paraStates);
   const pageDiags = useReader((s) => s.pageDiags);
   const [follow, setFollow] = useState(true);
-  const [exporting, setExporting] = useState(false);
-  const [retransPageBusy, setRetransPageBusy] = useState(false);
-  const [diagOpen, setDiagOpen] = useState(false);
-  const [diagFilter, setDiagFilter] = useState<'all' | IssueKind>('all');
-  const [diagBusy, setDiagBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [more, setMore] = useState(false);
+  const [drafts, setDrafts] = useState<IssueDrafts>({});
+  const moreRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const n = pdf?.numPages ?? 0;
 
-  const diagSummary = useMemo(() => summarizeDiagnostics(Object.values(pageDiags)), [pageDiags]);
-  const issueByParaId = useMemo(() => {
-    const m = new Map<string, DiagnosticIssue>();
-    for (const iss of diagSummary.issues) m.set(iss.paraId, iss);
-    return m;
-  }, [diagSummary.issues]);
+  const summary = useMemo(() => summarizeDiagnostics(Object.values(pageDiags)), [pageDiags]);
+  const issues = useMemo(() => new Map(summary.issues.map((i) => [i.paraId, i])), [summary.issues]);
 
   const states = Object.values(paraStates);
-  const done = states.filter((s) => s.status === 'done').length;
-  const errors = states.filter((s) => s.status === 'error').length;
   const total = states.length;
+  const done = states.filter((s) => s.status === 'done').length;
+  const failed = states.filter((s) => s.status === 'error').length;
 
-  // follow the PDF: scroll the list to the current page section
+  // 论文翻到哪一页，这边跟到哪一页
   useEffect(() => {
-    if (!follow) return;
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-page-section="${currentPage}"]`);
     const list = listRef.current;
-    if (el && list) list.scrollTo({ top: el.offsetTop - list.offsetTop - 4 });
+    const section = follow && list?.querySelector<HTMLElement>(`[data-page-section="${currentPage}"]`);
+    if (list && section) list.scrollTo({ top: section.offsetTop - list.offsetTop - 4 });
   }, [currentPage, follow]);
 
   if (!pdf || !docId) return null;
 
+  const exportAs = async (mode: 'bilingual' | 'translation') => {
+    const missing = await exportBilingual(pdf, docId, title, mode);
+    toast(missing ? `已导出，还有 ${missing} 段没译，留着原文` : '已导出');
+  };
+  const again = async () => {
+    setBusy(true);
+    try {
+      await retranslatePage(currentPage);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="panel-col">
+    <>
       <LangBar />
-      <div className="panel-head">
-        {!running ? (
-          <button className="btn sm primary" onClick={() => void runFullText()}>
-            <Icon name="play" size={14} />
-            {done && done < total ? '继续翻译' : '翻译全文'}
-          </button>
-        ) : (
+      <div className="panel-opts">
+        {running ? (
           <>
-            <button
-              className={`btn sm${paused ? ' primary' : ''}`}
-              onClick={() => (paused ? resumeFullText() : pauseFullText())}
-            >
-              <Icon name={paused ? 'play' : 'pause'} size={14} />
+            <button type="button" className={`btn sm${paused ? ' primary' : ''}`} onClick={() => (paused ? resumeFullText() : pauseFullText())}>
+              <Icon name={paused ? 'play' : 'pause'} size="sm" />
               {paused ? '继续' : '暂停'}
             </button>
-            <button className="btn sm" onClick={() => stopFullText()} title="停止翻译任务">
-              <Icon name="stop" size={14} />
+            <button type="button" className="btn sm" onClick={() => stopFullText()}>
               停止
             </button>
           </>
+        ) : (
+          <button type="button" className={`btn sm${done && done === total ? '' : ' primary'}`} onClick={() => void runFullText()}>
+            {done && done < total ? '接着翻译' : '翻译全文'}
+          </button>
         )}
-        <button className="btn sm" disabled={running} onClick={() => void runFullText({ from: currentPage, to: currentPage })}>
-          仅本页
-        </button>
-        <button
-          className="btn sm"
-          disabled={running || retransPageBusy}
-          title="使用当前模型与术语重新翻译当前页（跳过已锁定的手动译文）"
-          onClick={async () => {
-            setRetransPageBusy(true);
-            try {
-              await retranslatePage(currentPage);
-            } finally {
-              setRetransPageBusy(false);
-            }
-          }}
-        >
-          {retransPageBusy ? '重译中…' : '重译本页'}
-        </button>
         {total > 0 && (
-          <>
-            <div className="progress" title={`${done}/${total}`}>
-              <div style={{ width: `${(done / Math.max(1, total)) * 100}%` }} />
-            </div>
-            <span className="hint">
-              {done}/{total}
-              {errors ? ` · ${errors} 失败` : ''}
+          <div className="grow progress">
+            <span className="bar-line">
+              <i style={{ width: `${(done / total) * 100}%` }} />
             </span>
-          </>
+            <small className="num">
+              {done} / {total} 段{failed ? `，${failed} 段失败` : ''}
+            </small>
+          </div>
         )}
-        <div className="spacer" />
-        <label className="row hint" style={{ cursor: 'pointer' }} title="随 PDF 滚动">
-          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> 跟随
-        </label>
-        <select
-          className="select"
-          style={{ width: 'auto', minHeight: 26, padding: '0 4px', fontSize: 12 }}
-          value=""
-          disabled={exporting}
-          onChange={async (e) => {
-            const mode = e.target.value as 'bilingual' | 'translation';
-            if (!mode) return;
-            setExporting(true);
-            try {
-              const missing = await exportBilingual(pdf, docId, title, mode);
-              if (missing) alert(`已导出。还有 ${missing} 段尚未翻译，导出中保留了原文。`);
-            } finally {
-              setExporting(false);
-            }
-          }}
-          title="导出 Markdown"
-        >
-          <option value="">{exporting ? '导出中…' : '导出'}</option>
-          <option value="bilingual">双语对照 .md</option>
-          <option value="translation">仅译文 .md</option>
-        </select>
+        {!total && <span className="grow" />}
+        <button ref={moreRef} type="button" className="tool" aria-label="更多" data-tip="更多" aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}>
+          {busy ? <span className="spin" /> : <Icon name="more" />}
+        </button>
+        <Menu open={more} onClose={() => setMore(false)} anchor={moreRef} align="end" label="更多">
+          <MenuItem disabled={running} onSelect={() => void runFullText({ from: currentPage, to: currentPage })}>
+            只译这一页
+          </MenuItem>
+          <MenuItem disabled={running || busy} title="用现在的模型和术语重来，你改过的段落不动" onSelect={() => void again()}>
+            重译这一页
+          </MenuItem>
+          <MenuLine />
+          <MenuItem checked={follow} onSelect={() => setFollow((v) => !v)}>
+            跟着论文翻页
+          </MenuItem>
+          <MenuLine />
+          <MenuItem icon="download" onSelect={() => void exportAs('bilingual')}>
+            导出双语对照
+          </MenuItem>
+          <MenuItem icon="download" onSelect={() => void exportAs('translation')}>
+            只导出译文
+          </MenuItem>
+        </Menu>
       </div>
-      <div className="panel" ref={listRef}>
-        {diagSummary.pagesAnalyzed > 0 && (
-          <QualityCenter
-            summary={diagSummary}
-            open={diagOpen}
-            onToggle={() => setDiagOpen((v) => !v)}
-            filter={diagFilter}
-            onFilter={setDiagFilter}
-            busy={diagBusy}
-            onRetryAll={async () => {
-              setDiagBusy(true);
-              try {
-                await retranslateAllRetryableIssues();
-              } finally {
-                setDiagBusy(false);
-              }
-            }}
-          />
-        )}
-        {Array.from({ length: n }, (_, i) => (
-          <PageSection key={i} pageIndex={i} root={listRef} issueByParaId={issueByParaId} />
+      <div className="panel-body scroll" ref={listRef}>
+        {(summary.issueCount > 0 || Object.keys(drafts).length > 0) && <QualityCenter summary={summary} drafts={drafts} setDrafts={setDrafts} />}
+        {Array.from({ length: pdf.numPages }, (_, i) => (
+          <PageSection key={i} pageIndex={i} root={listRef} issues={issues} />
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
-function PageSection({
-  pageIndex,
-  root,
-  issueByParaId,
-}: {
-  pageIndex: number;
-  root: React.RefObject<HTMLDivElement | null>;
-  issueByParaId: Map<string, DiagnosticIssue>;
-}) {
+function PageSection({ pageIndex, root, issues }: { pageIndex: number; root: React.RefObject<HTMLDivElement | null>; issues: Map<string, DiagnosticIssue> }) {
   const ref = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState<{ v: number; paras: Paragraph[]; error?: string } | null>(null);
   const [visible, setVisible] = useState(false);
   const transVersion = useReader((s) => s.transVersion);
-  const paras = loaded?.paras ?? null;
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const io = new IntersectionObserver(([e]) => e.isIntersecting && setVisible(true), {
-      root: root.current,
-      rootMargin: '600px 0px',
-    });
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && setVisible(true), { root: root.current, rootMargin: '600px 0px' });
     io.observe(el);
     return () => io.disconnect();
   }, [root]);
@@ -208,291 +160,226 @@ function PageSection({
     };
   }, [visible, loaded, pageIndex, transVersion]);
 
+  const paras = loaded?.paras.filter(isTranslatable);
   return (
-    <div ref={ref} data-page-section={pageIndex} style={{ minHeight: paras ? undefined : 120 }}>
-      <div className="page-divider">第 {pageIndex + 1} 页</div>
-      {paras === null && visible && <span className="spinner" />}
-      {loaded?.error && <div className="error-box">本页文字解析失败：{loaded.error}</div>}
-      {paras?.length === 0 && !loaded?.error && <div className="hint">（本页没有可翻译的文字，可能是扫描件或图片页）</div>}
-      {paras?.filter(isTranslatable).map((p) => (
-        <ParaItem key={p.id} p={p} issue={issueByParaId.get(p.id)} />
+    <section ref={ref} className="pair-page" data-page-section={pageIndex} data-waiting={!loaded || undefined}>
+      <h3>第 {pageIndex + 1} 页</h3>
+      {!loaded && visible && <span className="spin" />}
+      {loaded?.error && <div className="note-box err">这一页的文字没解析出来：{loaded.error}</div>}
+      {paras?.length === 0 && !loaded?.error && <p className="hint">这一页没有可以翻译的文字，可能是扫描件或者整页的图。</p>}
+      {paras?.map((p) => (
+        <ParaItem key={p.id} p={p} issue={issues.get(p.id)} />
       ))}
+    </section>
+  );
+}
+
+const KINDS: { id: IssueKind; name: string }[] = [
+  { id: 'overflow', name: '放不下' },
+  { id: 'placeholder', name: '公式不对' },
+  { id: 'numbers', name: '数字不对' },
+  { id: 'short', name: '太短' },
+];
+
+interface EditProps {
+  /** 正在改的字由外面拿着，这一条临时从列表里消失也不会丢。null 是还没取到现在的译文 */
+  text: string | null;
+  onText: (text: string) => void;
+  load: () => Promise<string>;
+  save: (text: string) => Promise<void>;
+  onDone: () => void;
+}
+
+/** 改一段译文：两处都用它 */
+function EditBox({ text, onText, load, save, onDone }: EditProps) {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (text !== null) return;
+    let off = false;
+    void load().then((t) => !off && onText(t));
+    return () => {
+      off = true;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="edit-box">
+      <textarea className="textarea" aria-label="改译文" rows={3} autoFocus disabled={text === null} value={text ?? ''} onChange={(e) => onText(e.target.value)} />
+      <p className="hint">{'{v0}'} 这样的记号代表公式，留着别动。改过的段落会锁住，以后批量重译不覆盖。</p>
+      <div className="line">
+        <button
+          type="button"
+          className="btn sm primary"
+          disabled={busy || !text?.trim()}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await save(text!);
+              onDone();
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? '正在保存' : '保存'}
+        </button>
+        <button type="button" className="btn quiet sm" onClick={onDone}>
+          取消
+        </button>
+      </div>
     </div>
   );
 }
 
-function QualityCenter({
-  summary,
-  open,
-  onToggle,
-  filter,
-  onFilter,
-  busy,
-  onRetryAll,
-}: {
-  summary: ReturnType<typeof summarizeDiagnostics>;
-  open: boolean;
-  onToggle: () => void;
-  filter: 'all' | IssueKind;
-  onFilter: (f: 'all' | IssueKind) => void;
-  busy: boolean;
-  onRetryAll: () => void;
-}) {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
-  const [savingId, setSavingId] = useState<string | null>(null);
+/** 正在改的几段：是哪一段、改到哪了。text 是 null 时还没取到现在的译文 */
+type IssueDrafts = Record<string, { issue: DiagnosticIssue; text: string | null }>;
+const keyOf = (iss: DiagnosticIssue) => `${iss.pageIndex}:${iss.blockId}`;
 
-  const shown = filter === 'all' ? summary.issues : summary.issues.filter((i) => i.status === filter);
-  const parts: string[] = [];
-  if (summary.byStatus.overflow > 0) parts.push(`溢出 ${summary.byStatus.overflow}`);
-  if (summary.byStatus.placeholder > 0) parts.push(`公式 ${summary.byStatus.placeholder}`);
-  if (summary.byStatus.numbers > 0) parts.push(`数字 ${summary.byStatus.numbers}`);
-  if (summary.byStatus.short > 0) parts.push(`过短 ${summary.byStatus.short}`);
-  const otherErr = summary.byStatus.empty + summary.byStatus.identical;
-  if (otherErr > 0) parts.push(`其他 ${otherErr}`);
-
+function QualityCenter({ summary, drafts, setDrafts }: { summary: ReturnType<typeof summarizeDiagnostics>; drafts: IssueDrafts; setDrafts: Dispatch<SetStateAction<IssueDrafts>> }) {
+  const [filter, setFilter] = useState<IssueKind | null>(null);
+  const setDraft = (issue: DiagnosticIssue, text: string | null) => setDrafts((d) => ({ ...d, [keyOf(issue)]: { issue, text } }));
+  const drop = (key: string) => setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)));
+  const [busy, setBusy] = useState(false);
+  // 正改着的那几段，哪怕已经不算问题了、或者不在这一类里，也留到保存或者取消
+  const listed = new Set(summary.issues.map(keyOf));
+  const gone = Object.values(drafts).flatMap((d) => (listed.has(keyOf(d.issue)) ? [] : [d.issue]));
+  const shown = [...gone, ...summary.issues.filter((i) => !filter || i.status === filter || keyOf(i) in drafts)];
+  const retryAll = async () => {
+    setBusy(true);
+    try {
+      await retranslateAllRetryableIssues();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <div className="diag-center">
-      <div className="diag-bar" onClick={summary.issueCount > 0 ? onToggle : undefined} style={summary.issueCount > 0 ? { cursor: 'pointer' } : undefined}>
-        <span style={{ fontWeight: 600 }}>译文质量</span>
-        <span className="hint">
-          已排入 {summary.drawn} 段 · 保留原文（公式/文献）{summary.intentionalKept} 段
-          {summary.issueCount === 0 ? ' · ✓ 全部正常' : ` · ⚠ 待核查 ${summary.issueCount} 段${parts.length ? `（${parts.join(' / ')}）` : ''}`}
-        </span>
-        <div className="spacer" />
-        {summary.issueCount > 0 && (
-          <button
-            className="btn sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle();
-            }}
-          >
-            {open ? '收起' : '展开核查'}
+    <details className="fold quality">
+      <summary>
+        <Icon name="next" size="sm" />
+        <span>{summary.issueCount ? `译文有 ${summary.issueCount} 段要看一眼` : '有改到一半的译文'}</span>
+        <small className="num">{summary.drawn} 段已经排好</small>
+      </summary>
+      <div className="line wrap">
+        {KINDS.filter((k) => summary.byStatus[k.id] > 0).map((k) => (
+          <button key={k.id} type="button" className="chip" aria-pressed={filter === k.id} onClick={() => setFilter(filter === k.id ? null : k.id)}>
+            {k.name} <small>{summary.byStatus[k.id]}</small>
+          </button>
+        ))}
+        <span className="grow" />
+        {summary.retryableCount > 0 && (
+          <button type="button" className="btn sm primary" disabled={busy} onClick={() => void retryAll()}>
+            {busy ? '正在重译' : `重译能修的 ${summary.retryableCount} 段`}
           </button>
         )}
       </div>
-      {open && summary.issueCount > 0 && (
-        <div className="diag-body">
-          <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-            <button className={`chip${filter === 'all' ? ' active' : ''}`} onClick={() => onFilter('all')}>
-              全部 {summary.issueCount}
-            </button>
-            {(
-              [
-                ['overflow', '溢出'],
-                ['placeholder', '公式异常'],
-                ['numbers', '数字异常'],
-                ['short', '过短'],
-              ] as const
-            )
-              .filter(([k]) => summary.byStatus[k] > 0)
-              .map(([k, lbl]) => (
-                <button key={k} className={`chip${filter === k ? ' active' : ''}`} onClick={() => onFilter(k)}>
-                  {lbl} {summary.byStatus[k]}
-                </button>
-              ))}
-            <div className="spacer" />
-            {summary.retryableCount > 0 && (
-              <button className="btn sm primary" disabled={busy} onClick={onRetryAll}>
-                {busy ? '重译中…' : `一键重译可修复项 (${summary.retryableCount})`}
-              </button>
+      {shown.map((iss) => {
+        const key = keyOf(iss);
+        const editing = key in drafts;
+        return (
+          <article key={key} className="issue">
+            <p className="clip dim" title={iss.source}>
+              {iss.source}
+            </p>
+            {editing ? (
+              <EditBox
+                text={drafts[key].text}
+                onText={(text) => setDraft(iss, text)}
+                load={async () => (await getRawParagraphTranslation(iss.pageIndex, iss.paraId)) ?? iss.translation ?? ''}
+                save={(text) => editDiagIssue(iss.pageIndex, iss.paraId, text)}
+                onDone={() => drop(key)}
+              />
+            ) : (
+              iss.translation && <p>{iss.translation}</p>
             )}
-          </div>
-          <div className="diag-list">
-            {shown.map((iss) => {
-              const key = `${iss.pageIndex}:${iss.blockId}`;
-              const isEditing = editingId === key;
-              return (
-                <div key={key} className="diag-card">
-                  <div className="row" style={{ gap: 6, marginBottom: 4 }}>
-                    <span style={{ fontWeight: 600, fontSize: 12 }}>p.{iss.pageIndex + 1}</span>
-                    <span className="badge diag-badge" title={iss.reason}>
-                      {iss.label}
-                    </span>
-                    <div className="spacer" />
-                    <button className="btn ghost sm" onClick={() => void locateDiagIssue(iss.pageIndex, iss.paraId)}>
-                      定位
-                    </button>
-                    <button className="btn ghost sm" onClick={() => void retryDiagIssue(iss.pageIndex, iss.paraId)}>
-                      重译
-                    </button>
-                    <button
-                      className="btn ghost sm"
-                      onClick={async () => {
-                        const raw = await getRawParagraphTranslation(iss.pageIndex, iss.paraId);
-                        setEditDraft(raw ?? iss.translation ?? '');
-                        setEditingId(isEditing ? null : key);
-                      }}
-                    >
-                      {isEditing ? '收起' : '手改/精简'}
-                    </button>
-                  </div>
-                  <div className="hint" style={{ marginBottom: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    原文：{iss.source}
-                  </div>
-                  {!isEditing && iss.translation && (
-                    <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-                      未排入译文：{iss.translation}
-                    </div>
-                  )}
-                  {isEditing && (
-                    <div style={{ marginTop: 6 }}>
-                      <textarea
-                        className="textarea"
-                        rows={3}
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        placeholder="精简译文以适应原框体大小（保留 {v0} 占位符）…"
-                      />
-                      <div className="row" style={{ marginTop: 6, gap: 6 }}>
-                        <button
-                          className="btn sm primary"
-                          disabled={savingId === key || !editDraft.trim()}
-                          onClick={async () => {
-                            setSavingId(key);
-                            try {
-                              await editDiagIssue(iss.pageIndex, iss.paraId, editDraft);
-                              setEditingId(null);
-                            } finally {
-                              setSavingId(null);
-                            }
-                          }}
-                        >
-                          {savingId === key ? '排版中…' : '保存并锁定'}
-                        </button>
-                        <button className="btn sm ghost" onClick={() => setEditingId(null)}>
-                          取消
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
+            <footer>
+              <span className="badge warn" title={iss.reason}>
+                {iss.label}
+              </span>
+              <button type="button" className="link" onClick={() => void locateDiagIssue(iss.pageIndex, iss.paraId)}>
+                第 {iss.pageIndex + 1} 页
+              </button>
+              <button type="button" className="link" onClick={() => void retryDiagIssue(iss.pageIndex, iss.paraId)}>
+                重译
+              </button>
+              {!editing && (
+                <button type="button" className="link" onClick={() => setDraft(iss, null)}>
+                  改译文
+                </button>
+              )}
+            </footer>
+          </article>
+        );
+      })}
+    </details>
   );
 }
 
 function ParaItem({ p, issue }: { p: Paragraph; issue?: DiagnosticIssue }) {
   const st = useReader((s) => s.paraStates[p.id]);
   const focused = useReader((s) => s.focusParagraph?.id === p.id);
-  const setFocus = useReader((s) => s.setFocusParagraph);
-  const scrollTo = useReader((s) => s.scrollTo);
+  const { setFocusParagraph, scrollTo } = useReader.getState();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  const openEditor = async () => {
-    const raw = await getRawParagraphTranslation(p.pageIndex, p.id);
-    setDraft(raw || st?.translation || '');
-    setEditing(true);
+  const [draft, setDraft] = useState<string | null>(null);
+  const stopEditing = () => {
+    setEditing(false);
+    setDraft(null);
   };
-
+  const done = st?.status === 'done';
+  const retry = () => void retryParagraph(p, { bypassCache: true });
   return (
-    <div
-      className={`para-item${focused ? ' focus' : ''}${p.kind === 'heading' ? ' heading' : ''}`}
-      onMouseEnter={() => setFocus({ id: p.id, pageIndex: p.pageIndex })}
-      onMouseLeave={() => setFocus(null)}
-      onClick={() => scrollTo(p.pageIndex, p.bbox.y)}
+    <article
+      className={`pair${p.kind === 'heading' ? ' heading' : ''}`}
+      data-focus={focused || undefined}
+      onPointerEnter={() => setFocusParagraph({ id: p.id, pageIndex: p.pageIndex })}
+      onPointerLeave={() => setFocusParagraph(null)}
     >
-      <div className="src">{p.text}</div>
-      {st?.status === 'done' && !editing && <div className="dst">{st.translation}</div>}
-      {st?.status === 'done' && !editing && (
-        <div
-          className="row"
-          style={{ marginTop: 4, gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {issue && (
-            <span className="badge diag-badge" title={issue.reason}>
-              {issue.label}
-            </span>
-          )}
-          {st.manual && (
-            <span className="badge" style={{ color: 'var(--accent)' }} title="手动编辑并锁定，批量重译时不会被覆盖">
-              已锁定
-            </span>
-          )}
-          {!st.manual && st.staleReason === 'glossary' && (
-            <span className="badge" style={{ color: 'var(--warning, #d97706)' }} title="术语表在翻译后发生过修改">
-              术语过期
-            </span>
-          )}
-          {!st.manual && st.staleReason === 'model' && (
-            <span className="badge" title="由其他翻译模型或服务生成">
-              旧模型
-            </span>
-          )}
-          <div className="spacer" />
-          <button className="btn ghost sm" onClick={() => void openEditor()} title="手动修改并锁定此段译文">
-            编辑
+      <p className="quote">{p.text}</p>
+      {editing ? (
+        <EditBox text={draft} onText={setDraft} load={async () => (await getRawParagraphTranslation(p.pageIndex, p.id)) || st?.translation || ''} save={(text) => setManualParagraphTranslation(p, text)} onDone={stopEditing} />
+      ) : (
+        done && <p className="pair-tr">{st.translation}</p>
+      )}
+      {st?.status === 'error' && <p className="err-text">{st.error}</p>}
+      {!editing && (
+        <footer>
+          <button type="button" className="link" onClick={() => scrollTo(p.pageIndex, p.bbox.y)}>
+            定位
           </button>
-          {st.manual ? (
-            <button className="btn ghost sm" onClick={() => void unlockParagraphTranslation(p)} title="解锁并恢复自动缓存">
-              解锁
+          {done && (
+            <button type="button" className="link" onClick={() => setEditing(true)}>
+              改译文
             </button>
-          ) : (
-            <button className="btn ghost sm" onClick={() => void retryParagraph(p, { bypassCache: true })} title="使用当前配置重新翻译此段">
+          )}
+          {done && !st.manual && (
+            <button type="button" className="link" onClick={retry}>
               重译
             </button>
           )}
-        </div>
-      )}
-      {editing && (
-        <div style={{ marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-          <textarea
-            className="textarea"
-            rows={3}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="输入修改后的译文（保留 {v0} 等公式占位符）…"
-          />
-          <div className="row" style={{ marginTop: 6, gap: 6 }}>
-            <button
-              className="btn sm primary"
-              disabled={saving || !draft.trim()}
-              onClick={async () => {
-                setSaving(true);
-                try {
-                  await setManualParagraphTranslation(p, draft);
-                  setEditing(false);
-                } finally {
-                  setSaving(false);
-                }
-              }}
-            >
-              {saving ? '保存中…' : '保存并锁定'}
+          {st?.status === 'error' && (
+            <button type="button" className="link" onClick={retry}>
+              重试
             </button>
-            <button className="btn sm ghost" onClick={() => setEditing(false)}>
-              取消
+          )}
+          {done && st.manual && (
+            <button type="button" className="link" title="解锁以后用回自动的译文" onClick={() => void unlockParagraphTranslation(p)}>
+              用回自动译文
             </button>
-          </div>
-        </div>
+          )}
+          {(st?.status === 'running' || st?.status === 'pending') && (
+            <span className="line">
+              {st.status === 'running' && <span className="spin" />}
+              {st.status === 'running' ? '正在翻译' : '排队中'}
+            </span>
+          )}
+          {done && st.manual && <span>你改过</span>}
+          {done && !st.manual && st.staleReason === 'glossary' && <span title="译完以后术语表改过">术语改过</span>}
+          {done && !st.manual && st.staleReason === 'model' && <span title="这段是别的模型或服务译的">换过模型</span>}
+          {issue && (
+            <span className="badge warn" title={issue.reason}>
+              {issue.label}
+            </span>
+          )}
+        </footer>
       )}
-      {(st?.status === 'running' || st?.status === 'pending') && (
-        <div className="status">
-          {st.status === 'running' ? <span className="spinner" /> : null}
-          {st.status === 'running' ? '翻译中…' : '排队中'}
-        </div>
-      )}
-      {st?.status === 'error' && (
-        <div className="status" style={{ color: 'var(--danger)' }}>
-          {st.error}
-          <button
-            className="btn sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              void retryParagraph(p, { bypassCache: true });
-            }}
-          >
-            重试
-          </button>
-        </div>
-      )}
-    </div>
+    </article>
   );
 }

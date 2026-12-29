@@ -1,0 +1,308 @@
+/* 弹在页面上面的东西：菜单、对话框、提示 */
+@layer kit {
+  .pop {
+    position: fixed;
+    z-index: 120;
+    top: 0;
+    left: 0;
+    border-radius: var(--r-card);
+    background-color: var(--pop);
+    box-shadow: var(--sh-pop);
+    color: var(--ink);
+    transition:
+      opacity var(--t-1) var(--ease),
+      transform var(--t-2) var(--ease-out);
+  }
+
+  .pop[data-state='closed'] {
+    opacity: 0;
+    transform: var(--pop-from);
+    pointer-events: none;
+    transition-timing-function: var(--ease);
+  }
+
+  @starting-style {
+    .pop {
+      opacity: 0;
+      transform: var(--pop-from);
+    }
+  }
+
+  .menu {
+    min-width: 208px;
+    max-width: min(340px, calc(100vw - 16px));
+    max-height: min(76vh, 620px);
+    padding: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    user-select: none;
+  }
+
+  .menu .row {
+    padding-left: calc(10px + var(--depth, 0) * 14px);
+    border-radius: max(calc(var(--r-card) - 6px), 2px);
+    outline: none;
+  }
+
+  /* 菜单里有的项有图标，没图标的也空出那一格，字才对得齐 */
+  .menu:has(> .row > .i:first-child) > .row > .row-t:first-child {
+    padding-left: calc(var(--icon) + 10px);
+  }
+
+  .menu .row:focus {
+    background-color: var(--hover);
+  }
+
+  .menu .row:hover:not(:focus) {
+    background-color: transparent;
+  }
+
+  .menu-label {
+    padding: 6px 10px 4px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+
+  .menu-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+  }
+
+  .submenu {
+    z-index: 125;
+  }
+
+  .submenu-inline {
+    margin-left: 14px;
+  }
+
+  .sheet-shade {
+    display: none;
+  }
+
+  .scrim {
+    position: fixed;
+    z-index: 100;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background-color: var(--scrim);
+    transition: opacity var(--t-2) var(--ease);
+  }
+
+  .scrim[data-state='closed'] {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .modal {
+    display: flex;
+    flex-direction: column;
+    width: min(580px, 100%);
+    max-height: min(88dvh, 860px);
+    border-radius: var(--r-dialog);
+    background-color: var(--pop);
+    box-shadow: var(--sh-dialog);
+    outline: none;
+    overflow: hidden;
+    transition: transform var(--t-2) var(--ease-out);
+  }
+
+  .scrim[data-state='closed'] > .modal {
+    transform: scale(0.98);
+  }
+
+  @starting-style {
+    .scrim {
+      opacity: 0;
+    }
+
+    .modal {
+      transform: scale(0.97) translateY(6px);
+    }
+  }
+
+  .modal-sm {
+    width: min(420px, 100%);
+  }
+
+  .modal-lg {
+    width: min(980px, 100%);
+    height: min(720px, 88dvh);
+  }
+
+  .modal > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 14px 8px 24px;
+    flex: none;
+  }
+
+  .modal > header h2 {
+    font: var(--w-3) var(--fs-3) / 1.5 var(--font-head);
+    overflow-wrap: anywhere;
+  }
+
+  .modal-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 4px 24px 8px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .modal > footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 14px 24px 20px;
+    flex: none;
+  }
+
+  .ask-text {
+    line-height: 1.75;
+    color: var(--ink-2);
+    white-space: pre-line;
+  }
+
+  .toast {
+    position: fixed;
+    z-index: 200;
+    left: 50%;
+    bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: max-content;
+    max-width: min(560px, calc(100vw - 32px));
+    padding: 10px 18px 10px 14px;
+    border-radius: var(--r-field);
+    background-color: var(--invert);
+    color: var(--invert-ink);
+    line-height: 1.5;
+    pointer-events: none;
+    translate: -50% 0;
+    transition:
+      opacity var(--t-2) var(--ease),
+      translate var(--t-2) var(--ease-out);
+  }
+
+  .toast[data-state='closed'] {
+    opacity: 0;
+    translate: -50% 8px;
+  }
+
+  @starting-style {
+    .toast {
+      opacity: 0;
+      translate: -50% 12px;
+    }
+  }
+
+  .tip {
+    position: fixed;
+    z-index: 210;
+    top: 0;
+    left: 0;
+    max-width: 300px;
+    padding: 5px 10px;
+    border-radius: min(var(--r-ctl), 9px);
+    background-color: var(--invert);
+    color: var(--invert-ink);
+    font-size: var(--fs-1);
+    line-height: 1.5;
+    pointer-events: none;
+    opacity: 0;
+    white-space: pre-line;
+  }
+
+  .tip[data-state='open'] {
+    opacity: 1;
+    transition: opacity var(--t-1) var(--ease);
+  }
+
+  /* 手机上，菜单从底部升起 */
+  @media (max-width: 640px) {
+    .sheet-shade {
+      position: fixed;
+      z-index: 119;
+      inset: 0;
+      display: block;
+      background-color: var(--scrim);
+      transition: opacity var(--t-2) var(--ease);
+    }
+
+    .sheet-shade[data-state='closed'] {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    @starting-style {
+      .sheet-shade {
+        opacity: 0;
+      }
+    }
+
+    .pop.sheet {
+      inset: auto 0 0 !important;
+      width: 100%;
+      max-width: none;
+      max-height: 80dvh;
+      padding: 10px 10px calc(14px + env(safe-area-inset-bottom, 0px));
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+      overflow-y: auto;
+      transition-duration: var(--t-1), var(--t-3);
+    }
+
+    .pop.sheet[data-state='closed'] {
+      transform: translateY(100%);
+    }
+
+    @starting-style {
+      .pop.sheet {
+        opacity: 1;
+        transform: translateY(100%);
+      }
+    }
+
+    .scrim {
+      padding: 0;
+      place-items: end center;
+    }
+
+    .modal {
+      width: 100%;
+      max-height: 92dvh;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+
+    .modal-lg {
+      height: 100dvh;
+      max-height: none;
+      padding-top: env(safe-area-inset-top, 0px);
+      border-radius: 0;
+    }
+
+    .modal > header {
+      padding: 12px 10px 6px 18px;
+    }
+
+    .modal-body {
+      padding-inline: 18px;
+    }
+
+    .modal > footer {
+      padding-inline: 18px;
+    }
+  }
+}

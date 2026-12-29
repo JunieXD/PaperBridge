@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Collection } from '../../db/db';
 import { extractPdfsFromFileList, scanDataTransfer, type FolderScanResult } from '../../library/folder';
 import { flattenCollectionTree, importFromIdentifier, importReferencesText } from '../../library/service';
-import { useEscape } from '../../lib/useEscape';
-import { Icon } from '../Icon';
+import { Dialog } from '../../ui/Dialog';
+import { Icon } from '../../ui/Icon';
+import { Tabs } from '../../ui/Seg';
+import { TOUCH, useMedia } from '../../ui/useMedia';
 
 type Tab = 'pdf' | 'link' | 'bibtex';
 
@@ -14,19 +16,13 @@ interface Line {
   docId?: string;
 }
 
-function formatRefImportMsg(r: { added: number; linked: number; skipped: number }): string {
-  if (r.added === 0 && r.linked > 0 && r.skipped === 0) {
-    return `✓ 已将 ${r.linked} 条库中已有文献关联到当前分类（共享原文与批注）。`;
-  }
-  const parts = [
-    r.added > 0 ? `新增 ${r.added} 条` : '',
-    r.linked > 0 ? `关联已有文献 ${r.linked} 条到当前分类（共享原文与批注）` : '',
-    r.skipped > 0 ? `跳过 ${r.skipped} 条重复` : '',
-  ].filter(Boolean);
-  return parts.length ? `✓ ${parts.join('，')}。` : '✓ 已导入 0 条。';
+function importedText(r: { added: number; linked: number; skipped: number }): string {
+  const parts = [r.added > 0 && `导入了 ${r.added} 条`, r.linked > 0 && `${r.linked} 条本来就有，也放进这个分类了`, r.skipped > 0 && `${r.skipped} 条重复的跳过了`].filter(Boolean);
+  return parts.length ? `${parts.join('，')}。` : '里面没有认得的题录。';
 }
 
 export function ImportDialog({
+  open,
   collectionId,
   collections = [],
   onFiles,
@@ -34,6 +30,7 @@ export function ImportDialog({
   onClose,
   onImported,
 }: {
+  open: boolean;
   collectionId?: string;
   collections?: Collection[];
   onFiles: (f: File[]) => void;
@@ -42,21 +39,20 @@ export function ImportDialog({
   onImported: (docId: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>('pdf');
+  const touch = useMedia(TOUCH);
   // Default folder import to top-level (sibling with existing folders) so uploaded folders don't accidentally nest
   const [folderTargetId, setFolderTargetId] = useState<string>('');
   const [text, setText] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
   const [running, setRunning] = useState(false);
   const [bibText, setBibText] = useState('');
-  const [bibMsg, setBibMsg] = useState('');
+  const [bibMsg, setBibMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [over, setOver] = useState(false);
   const ctrl = useRef<AbortController | null>(null);
   const pdfRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const bibRef = useRef<HTMLInputElement>(null);
   const colTree = useMemo(() => flattenCollectionTree(collections), [collections]);
-
-  useEscape(() => !running && onClose());
-  useEffect(() => () => ctrl.current?.abort(), []);
 
   const runLinks = async () => {
     const inputs = text
@@ -87,15 +83,20 @@ export function ImportDialog({
           ...state[i],
           state: r.duplicate && !linked ? 'dup' : 'ok',
           text: linked
-            ? `已在库中，已关联到当前分类（共享原文与批注）：${r.title}`
+            ? `文库里已经有，也放进这个分类了：${r.title}`
             : r.duplicate
-              ? `${collectionId ? '已在当前分类中' : '已在库中'}：${r.title}`
+              ? `本来就在${collectionId ? '这个分类' : '文库'}里：${r.title}`
               : `${r.title}${r.note ? `（${r.note}）` : ''}`,
           docId: r.docId,
         };
         if (!r.duplicate || linked) onImported(r.docId);
       } catch (e) {
-        if ((e as Error).name === 'AbortError') break;
+        if ((e as Error).name === 'AbortError') {
+          // 停在半路的这条还没导入，留着下次接着来
+          state[i] = { input: state[i].input, state: 'pending' };
+          setLines([...state]);
+          break;
+        }
         state[i] = { ...state[i], state: 'error', text: (e as Error).message };
       }
       setLines([...state]);
@@ -104,235 +105,190 @@ export function ImportDialog({
     setText(state.filter((l) => l.state === 'error' || l.state === 'pending').map((l) => l.input).join('\n'));
   };
 
+  const importRefs = async (from: string | File) => {
+    setRunning(true);
+    setBibMsg(null);
+    try {
+      const r = await importReferencesText(typeof from === 'string' ? from : await from.text(), collectionId);
+      setBibMsg({ tone: r.docIds.length ? 'ok' : 'err', text: importedText(r) });
+      setBibText('');
+      if (r.docIds[0]) onImported(r.docIds[0]);
+    } catch (e) {
+      setBibMsg({ tone: 'err', text: `没导入成：${(e as Error).message}` });
+    } finally {
+      setRunning(false);
+    }
+  };
+
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !running && onClose()}>
-      <div className="pb-dialog" style={{ width: 'min(640px, 100%)' }} role="dialog" aria-label="导入文献">
-        <div className="dialog-head">
-          导入文献
-          <div className="spacer" />
-          <button className="icon-btn" onClick={onClose} title="关闭">
-            <Icon name="close" />
-          </button>
-        </div>
-        <nav className="tabs" style={{ padding: '6px 16px 0' }}>
-          {(
-            [
-              ['pdf', 'PDF 文件 / 文件夹'],
-              ['link', 'DOI / arXiv / 链接'],
-              ['bibtex', '知网 / BibTeX / RIS'],
-            ] as [Tab, string][]
-          ).map(([k, v]) => (
-            <button key={k} className={`tab${tab === k ? ' active' : ''}`} onClick={() => setTab(k)}>
-              {v}
-            </button>
-          ))}
-        </nav>
-        <div className="settings-content" style={{ minHeight: 260 }}>
-          {tab === 'pdf' && (
-            <>
-              {colTree.length > 0 && (
-                <div className="row" style={{ marginBottom: 10, gap: 8 }}>
-                  <label className="hint" style={{ margin: 0, whiteSpace: 'nowrap' }}>
-                    文件夹导入位置
-                  </label>
-                  <select
-                    className="select sm"
-                    style={{ flex: 1, minWidth: 0 }}
-                    value={folderTargetId}
-                    onChange={(e) => setFolderTargetId(e.target.value)}
-                  >
-                    <option value="">我的文库（顶层，与现有文件夹并列）</option>
-                    {colTree.map(({ col, depth }) => (
-                      <option key={col.id} value={col.id}>
-                        {'　'.repeat(depth)}▸ 放到「{col.name}」下（作为子文件夹）
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div
-                className="dropzone"
-                onClick={() => pdfRef.current?.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const scan = scanDataTransfer(e.dataTransfer);
-                  onFolderScan(scan, folderTargetId || undefined);
-                  onClose();
-                }}
-              >
-                <Icon name="upload" size={28} />
-                <h2>拖入 PDF 或整个文献文件夹</h2>
-                <div className="hint" style={{ maxWidth: 440, lineHeight: 1.55 }}>
-                  上传文件夹时仅导入其中的 PDF 文件（自动跳过其他格式），默认在「我的文库」顶层并列创建并保留全部子文件夹层级。
-                </div>
-                <div className="row" style={{ marginTop: 12, gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      pdfRef.current?.click();
-                    }}
-                  >
-                    <Icon name="filePdf" size={14} /> 选择 PDF 文件
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      folderRef.current?.click();
-                    }}
-                  >
-                    <Icon name="folder" size={14} /> 选择文件夹（含子文件夹）
-                  </button>
-                </div>
-                <input
-                  ref={pdfRef}
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    if (e.target.files) onFiles([...e.target.files]);
-                    onClose();
-                  }}
-                />
-                <input
-                  ref={folderRef}
-                  type="file"
-                  multiple
-                  hidden
-                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      const scanned = extractPdfsFromFileList(e.target.files);
-                      onFolderScan(Promise.resolve(scanned), folderTargetId || null);
-                    }
-                    e.target.value = '';
-                    onClose();
-                  }}
-                />
-              </div>
-            </>
-          )}
-          {tab === 'link' && (
-            <>
-              <textarea
-                className="textarea"
-                rows={5}
-                autoFocus
-                placeholder={'每行一个，例如：\n10.1145/3292500.3330701\nhttps://arxiv.org/abs/1706.03762\narXiv:1810.04805\nhttps://example.org/paper.pdf'}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                disabled={running}
-              />
-              <div className="hint" style={{ margin: '6px 0 10px' }}>
-                arXiv 会自动下载 PDF；DOI 会从 Crossref 获取题录，并尝试下载开放获取的 PDF，拿不到时只建题录条目。下载通过「跨域代理」进行。
-              </div>
-              <div className="row">
-                {running ? (
-                  <button className="btn" onClick={() => ctrl.current?.abort()}>
-                    <Icon name="stop" size={14} /> 停止
-                  </button>
-                ) : (
-                  <button className="btn primary" disabled={!text.trim()} onClick={() => void runLinks()}>
-                    导入
-                  </button>
-                )}
-              </div>
-              <div style={{ marginTop: 12 }}>
-                {lines.map((l, i) => (
-                  <div key={i} className="import-line">
-                    <span className={`dot ${l.state}`}>
-                      {l.state === 'running' ? <span className="spinner" /> : { pending: '·', ok: '✓', dup: '=', error: '✕', running: '' }[l.state]}
-                    </span>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="hint" style={{ wordBreak: 'break-all' }}>
-                        {l.input}
-                      </div>
-                      {l.text && <div style={{ color: l.state === 'error' ? 'var(--danger)' : undefined }}>{l.text}</div>}
-                    </div>
-                  </div>
+    <Dialog open={open} onClose={onClose} locked={running} title="添加论文" className="import">
+      <Tabs<Tab>
+        label="从哪里来"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'pdf', label: 'PDF' },
+          { value: 'link', label: 'DOI 或链接' },
+          { value: 'bibtex', label: '题录' },
+        ]}
+      />
+      {tab === 'pdf' && (
+        <div className="form">
+          <div
+            className="drop"
+            data-over={over || undefined}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setOver(true);
+            }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setOver(false);
+              onFolderScan(scanDataTransfer(e.dataTransfer), folderTargetId || undefined);
+              onClose();
+            }}
+          >
+            <Icon name="upload" size="lg" />
+            <p>{touch ? '选几个 PDF，或者一整个文件夹' : '把 PDF 或者整个文件夹拖到这里'}</p>
+            <div className="line wrap">
+              <button type="button" className="btn primary" data-autofocus="" onClick={() => pdfRef.current?.click()}>
+                选 PDF
+              </button>
+              <button type="button" className="btn" onClick={() => folderRef.current?.click()}>
+                选文件夹
+              </button>
+            </div>
+            <p className="hint">文件夹里的子文件夹会变成分类，不是 PDF 的自动跳过。</p>
+          </div>
+          {colTree.length > 0 && (
+            <label className="field">
+              <span>文件夹放在哪里</span>
+              <select className="select" value={folderTargetId} onChange={(e) => setFolderTargetId(e.target.value)}>
+                <option value="">最上层，和现有的分类并列</option>
+                {colTree.map(({ col, depth }) => (
+                  <option key={col.id} value={col.id}>
+                    {'　'.repeat(depth)}
+                    {col.name}
+                  </option>
                 ))}
-              </div>
-            </>
+              </select>
+            </label>
           )}
-          {tab === 'bibtex' && (
-            <>
-              <p className="hint" style={{ marginTop: 0, lineHeight: 1.55 }}>
-                支持直接粘贴或导入 <b>知网（CNKI）</b> 导出的 GB/T 7714、NoteExpress（.net）、EndNote（.enw）、RefWorks、RIS（.ris）以及 BibTeX（.bib）。知网关键词会自动转为标签；后续拖入知网下载的「标题_作者.pdf」会自动按标题合并到对应题录。
-              </p>
-              <textarea
-                className="textarea"
-                rows={5}
-                placeholder={'直接粘贴知网点“引用”复制的 GB/T 7714 / NoteExpress / EndNote / RefWorks / RIS / BibTeX 内容…\n例：[1] 徐凯翔, 王永贵. 变与不变：……[J]. 西北工业大学学报(社会科学版), 2026(06): 42-49.'}
-                value={bibText}
-                onChange={(e) => setBibText(e.target.value)}
-                disabled={running}
-              />
-              <div className="row" style={{ marginTop: 10 }}>
-                <button
-                  className="btn primary"
-                  disabled={running || !bibText.trim()}
-                  onClick={async () => {
-                    setRunning(true);
-                    setBibMsg('');
-                    try {
-                      const r = await importReferencesText(bibText, collectionId);
-                      setBibMsg(formatRefImportMsg(r));
-                      setBibText('');
-                      if (r.docIds[0]) onImported(r.docIds[0]);
-                    } catch (err) {
-                      setBibMsg(`导入失败：${(err as Error).message}`);
-                    } finally {
-                      setRunning(false);
-                    }
-                  }}
-                >
-                  粘贴导入
-                </button>
-                <button className="btn" onClick={() => bibRef.current?.click()} disabled={running}>
-                  选择题录文件 (.bib / .ris / .enw / .net / .txt)
-                </button>
-              </div>
-              <input
-                ref={bibRef}
-                type="file"
-                accept=".bib,.bibtex,.ris,.enw,.net,.txt"
-                hidden
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (!f) return;
-                  setRunning(true);
-                  setBibMsg('');
-                  try {
-                    const r = await importReferencesText(await f.text(), collectionId);
-                    setBibMsg(formatRefImportMsg(r));
-                    if (r.docIds[0]) onImported(r.docIds[0]);
-                  } catch (err) {
-                    setBibMsg(`导入失败：${(err as Error).message}`);
-                  } finally {
-                    setRunning(false);
-                  }
-                }}
-              />
-              {bibMsg && (
-                <p style={{ color: bibMsg.startsWith('✓') ? 'var(--success)' : 'var(--danger)', marginTop: 10 }}>{bibMsg}</p>
-              )}
-              <div className="hint" style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                想要像 Zotero 一样在知网 / arXiv / IEEE 网页点一下直接收藏？安装{' '}
-                <a href="https://github.com/royhang/PaperBridge/releases/latest" target="_blank" rel="noreferrer">
-                  PaperBridge Connector 浏览器扩展
-                </a>
-                即可一键保存到指定分类。
-              </div>
-            </>
+          <input
+            ref={pdfRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) onFiles([...e.target.files]);
+              e.target.value = '';
+              onClose();
+            }}
+          />
+          <input
+            ref={folderRef}
+            type="file"
+            multiple
+            hidden
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            onChange={(e) => {
+              if (e.target.files?.length) onFolderScan(Promise.resolve(extractPdfsFromFileList(e.target.files)), folderTargetId || null);
+              e.target.value = '';
+              onClose();
+            }}
+          />
+        </div>
+      )}
+      {tab === 'link' && (
+        <div className="form">
+          <label className="field">
+            <span>一行一个，DOI、arXiv 编号、论文网址都行</span>
+            <textarea
+              className="textarea mono"
+              rows={5}
+              placeholder={'10.1145/3292500.3330701\narXiv:1810.04805\nhttps://example.org/paper.pdf'}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              disabled={running}
+            />
+          </label>
+          <p className="hint">arXiv 的会连 PDF 一起下载。DOI 先取题录，再找能免费下载的 PDF，找不到就只留题录。</p>
+          <div className="line">
+            {running ? (
+              <button type="button" className="btn" onClick={() => ctrl.current?.abort()}>
+                停下
+              </button>
+            ) : (
+              <button type="button" className="btn primary" disabled={!text.trim()} onClick={() => void runLinks()}>
+                添加
+              </button>
+            )}
+          </div>
+          {lines.length > 0 && (
+            <ul className="import-lines">
+              {lines.map((l, i) => (
+                <li key={i} data-state={l.state}>
+                  {l.state === 'running' ? <span className="spin" /> : <Icon name={{ pending: 'clock', ok: 'ok', dup: 'info', error: 'err' }[l.state] as 'clock'} />}
+                  <div>
+                    <p>{l.text || l.input}</p>
+                    {l.text && <p className="hint">{l.input}</p>}
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
-      </div>
-    </div>
+      )}
+      {tab === 'bibtex' && (
+        <div className="form">
+          <label className="field">
+            <span>把知网、EndNote、BibTeX、RIS 的题录贴进来</span>
+            <textarea
+              className="textarea"
+              rows={6}
+              placeholder="[1] 徐凯翔, 王永贵. 变与不变：……[J]. 西北工业大学学报(社会科学版), 2026(06): 42-49."
+              value={bibText}
+              onChange={(e) => setBibText(e.target.value)}
+              disabled={running}
+            />
+          </label>
+          <p className="hint">知网的关键词会变成标签。以后把知网下载的 PDF 拖进来，会按标题自动对上。</p>
+          <div className="line wrap">
+            <button type="button" className="btn primary" disabled={running || !bibText.trim()} onClick={() => void importRefs(bibText)}>
+              添加
+            </button>
+            <button type="button" className="btn" disabled={running} onClick={() => bibRef.current?.click()}>
+              选题录文件
+            </button>
+          </div>
+          <input
+            ref={bibRef}
+            type="file"
+            accept=".bib,.bibtex,.ris,.enw,.net,.txt"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void importRefs(f);
+            }}
+          />
+          {bibMsg && (
+            <div className={`note-box ${bibMsg.tone}`} role="status">
+              <Icon name={bibMsg.tone} />
+              <div>{bibMsg.text}</div>
+            </div>
+          )}
+          <p className="hint">
+            常在网页上找论文的话，装上{' '}
+            <a href="https://github.com/royhang/PaperBridge/releases/latest" target="_blank" rel="noreferrer">
+              浏览器扩展
+            </a>
+            ，在知网、arXiv、IEEE 的页面上点一下就存进来。
+          </p>
+        </div>
+      )}
+    </Dialog>
   );
 }

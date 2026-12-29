@@ -675,9 +675,17 @@ export async function saveConnectorItem(payload: ConnectorSavePayload): Promise<
 
 // ---------------------------------------------------------------- edits
 
-export async function updateMeta(docId: string, meta: PaperMeta) {
-  const title = meta.title || '未命名文献';
-  await db.docs.update(docId, { meta, title, metaSource: 'manual', updatedAt: Date.now() });
+/** 改题录。只给改过的几项，合进这时数据库里的那一份：正改着的时候，别处可能更新过别的项。 */
+export async function updateMeta(docId: string, changes: Partial<PaperMeta>) {
+  const title = await db.transaction('rw', db.docs, async () => {
+    const doc = await db.docs.get(docId);
+    if (!doc) return null;
+    const meta = { ...doc.meta, ...changes };
+    const title = meta.title || '未命名文献';
+    await db.docs.update(docId, { meta, title, metaSource: 'manual', updatedAt: Date.now() });
+    return title;
+  });
+  if (title === null) return;
   useTabs.getState().updateTab(docId, { title });
   if (useReader.getState().docId === docId) useReader.setState({ title });
 }
@@ -715,13 +723,15 @@ export const trashDocs = async (ids: string[]) => {
 };
 export const restoreDocs = (ids: string[]) => patchDocs(ids, () => ({ deletedAt: undefined }));
 
-export async function emptyTrash(): Promise<number> {
-  const trashed = await db.docs.filter((d) => !!d.deletedAt).primaryKeys();
-  for (const id of trashed) {
+/** 彻底删除。确认框开着的时候，论文可能被放回了文库（别的设备同步过来的），那几篇不删。返回删了几篇。 */
+export async function deleteTrashed(ids: string[]): Promise<number> {
+  let n = 0;
+  for (const id of ids) {
+    if (!(await deleteDocument(id))) continue;
     useTabs.getState().closeTab(id);
-    await deleteDocument(id);
+    n++;
   }
-  return trashed.length;
+  return n;
 }
 
 export const addTags = (ids: string[], tags: string[]) =>

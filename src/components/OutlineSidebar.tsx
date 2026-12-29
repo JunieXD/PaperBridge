@@ -1,113 +1,97 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { findActiveOutlineId, loadPdfOutline, type OutlineNode } from '../lib/pdfOutline';
 import type { PDFDocumentProxy } from '../pdf/loader';
 import { useReader } from '../store/reader';
-import { Icon } from './Icon';
+import { Icon } from '../ui/Icon';
 
-const outlineCache = new WeakMap<PDFDocumentProxy, OutlineNode[]>();
+const cache = new WeakMap<PDFDocumentProxy, OutlineNode[]>();
 
-export function OutlineSidebar() {
-  const outlineOpen = useReader((s) => s.outlineOpen);
-  const setOutlineOpen = useReader((s) => s.setOutlineOpen);
-  const pdf = useReader((s) => s.pdf);
-  const currentPage = useReader((s) => s.currentPage);
-  const scrollTo = useReader((s) => s.scrollTo);
-
-  const [loaded, setLoaded] = useState<{ pdf: PDFDocumentProxy; nodes: OutlineNode[] } | null>(null);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-
-  const cachedNodes = pdf ? outlineCache.get(pdf) : undefined;
-  const nodes = cachedNodes ?? (pdf && loaded?.pdf === pdf ? loaded.nodes : null);
-
+function useOutline(pdf: PDFDocumentProxy | null): OutlineNode[] | null {
+  const [, loaded] = useState<PDFDocumentProxy | null>(null);
   useEffect(() => {
-    if (!outlineOpen || !pdf || outlineCache.has(pdf)) return;
-    let cancelled = false;
+    if (!pdf || cache.has(pdf)) return;
+    let off = false;
     void loadPdfOutline(pdf).then((tree) => {
-      outlineCache.set(pdf, tree);
-      if (!cancelled) {
-        setLoaded({ pdf, nodes: tree });
-        setCollapsed({});
-      }
+      cache.set(pdf, tree);
+      if (!off) loaded(pdf);
     });
     return () => {
-      cancelled = true;
+      off = true;
     };
-  }, [outlineOpen, pdf]);
+  }, [pdf]);
+  return (pdf && cache.get(pdf)) ?? null;
+}
 
-  const activeId = useMemo(() => (nodes?.length ? findActiveOutlineId(nodes, currentPage) : null), [nodes, currentPage]);
+export function OutlineSidebar() {
+  const pdf = useReader((s) => s.pdf);
+  const page = useReader((s) => s.currentPage);
+  const { scrollTo, setOutlineOpen } = useReader.getState();
+  const nodes = useOutline(pdf);
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
+  const activeId = useMemo(() => (nodes?.length ? findActiveOutlineId(nodes, page) : null), [nodes, page]);
+  const listRef = useRef<HTMLDivElement>(null);
 
-  if (!outlineOpen || !pdf) return null;
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeId]);
 
-  const isExpanded = (id: string, depth: number) => {
-    if (id in collapsed) return !collapsed[id];
-    return depth < 2;
-  };
-
-  const toggleNode = (id: string, depth: number) => {
-    setCollapsed((prev) => ({ ...prev, [id]: isExpanded(id, depth) }));
-  };
-
-  const renderTree = (list: OutlineNode[], depth: number) =>
-    list.map((node) => {
-      const hasChildren = node.items.length > 0;
-      const expanded = isExpanded(node.id, depth);
-      const isActive = activeId === node.id;
+  const isOpen = (n: OutlineNode, depth: number) => !(folded[n.id] ?? depth >= 2);
+  const tree = (list: OutlineNode[], depth: number): React.ReactNode =>
+    list.map((n) => {
+      const open = isOpen(n, depth);
       return (
-        <div key={node.id}>
-          <div
-            className={`outline-item${isActive ? ' active' : ''}`}
-            style={{ paddingLeft: 10 + depth * 14 }}
-            onClick={() => {
-              if (node.pageIndex !== null) scrollTo(node.pageIndex);
-              if (hasChildren && !expanded) toggleNode(node.id, depth);
-            }}
-            title={node.title}
-          >
-            {hasChildren ? (
-              <button
-                className="outline-caret"
-                aria-label={expanded ? '折叠子目录' : '展开子目录'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleNode(node.id, depth);
-                }}
-              >
-                <Icon name={expanded ? 'down' : 'next'} size={12} />
+        <div key={n.id}>
+          <div className="toc-row" style={{ '--depth': depth } as CSSProperties}>
+            {n.items.length > 0 && (
+              <button type="button" className="toc-fold" aria-label={open ? '收起' : '展开'} aria-expanded={open} onClick={() => setFolded((f) => ({ ...f, [n.id]: open }))}>
+                <Icon name="next" size="sm" />
               </button>
-            ) : (
-              <span className="outline-caret-spacer" />
             )}
-            <span className="outline-title">{node.title}</span>
-            {node.pageIndex !== null && <span className="outline-page">{node.pageIndex + 1}</span>}
+            <button
+              type="button"
+              className="row"
+              title={n.title}
+              aria-current={activeId === n.id || undefined}
+              onClick={() => {
+                if (n.pageIndex !== null) scrollTo(n.pageIndex);
+                if (!open) setFolded((f) => ({ ...f, [n.id]: false }));
+              }}
+            >
+              <span className="row-t">{n.title}</span>
+              <i className="toc-dots" />
+              {n.pageIndex !== null && <small>{n.pageIndex + 1}</small>}
+            </button>
           </div>
-          {hasChildren && expanded && renderTree(node.items, depth + 1)}
+          {open && n.items.length > 0 && tree(n.items, depth + 1)}
         </div>
       );
     });
 
   return (
-    <aside className="outline-sidebar" aria-label="PDF 目录大纲">
-      <div className="outline-head">
-        <span>目录大纲</span>
-        <div className="spacer" />
-        <button className="icon-btn sm-ico" title="关闭目录" onClick={() => setOutlineOpen(false)}>
-          <Icon name="close" size={14} />
+    <>
+      <header className="pane-head">
+        <b>目录</b>
+        <button type="button" className="tool" aria-label="收起目录" data-tip="收起目录" onClick={() => setOutlineOpen(false)}>
+          <Icon name="close" />
         </button>
-      </div>
-      <div className="outline-body">
-        {nodes === null ? (
-          <div className="empty" style={{ padding: '24px 12px' }}>
-            <span className="spinner" />
+      </header>
+      <div ref={listRef} className="toc-list scroll">
+        {!nodes ? (
+          <div className="empty">
+            <span className="spin" />
           </div>
-        ) : nodes.length === 0 ? (
-          <div className="empty" style={{ padding: '24px 12px', fontSize: 12.5 }}>
-            这份 PDF 未内嵌书签目录。<br />
-            可使用右上角 <kbd className="kbd">Ctrl/Cmd + F</kbd> 搜索全文关键词。
-          </div>
+        ) : nodes.length ? (
+          tree(nodes, 0)
         ) : (
-          renderTree(nodes, 0)
+          <p className="empty">
+            <span>
+              这份 PDF 没有自带目录。
+              <br />
+              可以按 <kbd>Ctrl/Cmd F</kbd> 查找正文。
+            </span>
+          </p>
         )}
       </div>
-    </aside>
+    </>
   );
 }
