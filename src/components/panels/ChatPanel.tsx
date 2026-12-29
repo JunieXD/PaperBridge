@@ -254,7 +254,6 @@ export function ChatPanel() {
   const chatVisible = docActive && sideOpen && sideTab === 'chat';
   const chatMode = useSettings((s) => s.chatMode);
   const chatContextMode = useSettings((s) => s.chatContextMode ?? 'smart');
-  const setSettings = useSettings((s) => s.set);
   const cropMode = useReader((s) => s.cropMode);
   const toggleCropMode = useReader((s) => s.toggleCropMode);
   const chats = useLiveQuery(
@@ -1022,6 +1021,14 @@ export function ChatPanel() {
             <div className="spacer" />
             <button
               type="button"
+              className="btn ghost sm"
+              onClick={() => openSettings('translate')}
+              title="前往设置调整回答模式与正文上下文策略"
+            >
+              问答设置
+            </button>
+            <button
+              type="button"
               className="btn sm"
               disabled={streaming !== null || compactingChatId !== null || !manualCompactPlan.shouldCompact}
               onClick={() => void runCompaction(chat.id, messages, chat.memorySummary, coveredCount, true)}
@@ -1197,71 +1204,6 @@ export function ChatPanel() {
       </div>
 
       <div className="chat-input">
-        <div className="chat-controls">
-          <div className="filter-group" role="group" aria-label="问答模式">
-            <button
-              type="button"
-              className={`filter-pill${chatMode === 'extended' ? ' active' : ''}`}
-              disabled={streaming !== null}
-              aria-pressed={chatMode === 'extended'}
-              title="默认模式：先依据论文原文作答并标页码；当原文未明说或涉及选型动机、背景对比时，结合领域知识补充分析并明确区分原文与推断"
-              onClick={() => setSettings({ chatMode: 'extended' })}
-            >
-              原文 + 领域拓展
-            </button>
-            <button
-              type="button"
-              className={`filter-pill${chatMode === 'strict' ? ' active' : ''}`}
-              disabled={streaming !== null}
-              aria-pressed={chatMode === 'strict'}
-              title="严谨查证模式：严格只依据论文原文作答并标页码；文中未提及则直接说明，不做外部推断"
-              onClick={() => setSettings({ chatMode: 'strict' })}
-            >
-              严格仅原文
-            </button>
-          </div>
-          <div className="filter-group" role="group" aria-label="正文上下文">
-            <button
-              type="button"
-              className={`filter-pill${chatContextMode === 'smart' ? ' active' : ''}`}
-              disabled={streaming !== null}
-              aria-pressed={chatContextMode === 'smart'}
-              title="默认推荐（适合无前缀缓存接口）：本地 BM25 自动挑选首页 + 当前页 + 提及页 + 最相关页（约 1.8 万字），大幅省 Token 且响应更快"
-              onClick={() => setSettings({ chatContextMode: 'smart' })}
-            >
-              智能检索
-            </button>
-            <button
-              type="button"
-              className={`filter-pill${chatContextMode === 'full' ? ' active' : ''}`}
-              disabled={streaming !== null}
-              aria-pressed={chatContextMode === 'full'}
-              title="发送论文全文作为上下文（超长 PDF 仍自动切换 BM25；适合支持 Prefix Prompt Caching 的官方接口）"
-              onClick={() => setSettings({ chatContextMode: 'full' })}
-            >
-              全文
-            </button>
-            <button
-              type="button"
-              className={`filter-pill${chatContextMode === 'none' ? ' active' : ''}`}
-              disabled={streaming !== null}
-              aria-pressed={chatContextMode === 'none'}
-              title="仅发送当前引用段落、截图与会话记忆，最省 Token"
-              onClick={() => setSettings({ chatContextMode: 'none' })}
-            >
-              仅引用
-            </button>
-          </div>
-          <button
-            type="button"
-            className={`filter-pill chat-toggle-pill${cropMode ? ' active' : ''}`}
-            disabled={!pdf || streaming !== null}
-            title="在左侧 PDF 页面上拖拽框选架构图 / 表格 / 曲线截图提问"
-            onClick={toggleCropMode}
-          >
-            <Icon name="crop" size={12} /> {cropMode ? '正在框选…' : '框选图表'}
-          </button>
-        </div>
         {pendingImages.length > 0 && (
           <>
             <div className="chat-attachments">
@@ -1327,6 +1269,16 @@ export function ChatPanel() {
               }
             }}
           />
+          <button
+            type="button"
+            className={`icon-btn${cropMode ? ' active' : ''}`}
+            disabled={!pdf || streaming !== null}
+            title={cropMode ? '退出框选图表' : '框选图表提问（支持画框标注）'}
+            aria-label="框选图表提问"
+            onClick={toggleCropMode}
+          >
+            <Icon name="crop" size={16} />
+          </button>
           {streaming !== null ? (
             <button type="button" className="icon-btn" title="停止" onClick={() => ctrlRef.current?.abort()}>
               <Icon name="stop" />

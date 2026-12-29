@@ -33,7 +33,7 @@ import { Icon } from './Icon';
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'providers', label: 'API 服务' },
   { id: 'sync', label: '云同步' },
-  { id: 'translate', label: '翻译' },
+  { id: 'translate', label: '翻译与问答' },
   { id: 'prompts', label: '提示词' },
   { id: 'proxy', label: '跨域代理' },
   { id: 'general', label: '外观与版本' },
@@ -1743,6 +1743,29 @@ function TranslateSection() {
       </div>
       <div className="grid2">
         <div className="field">
+          <label>问答回答模式</label>
+          <select className="select" value={s.chatMode ?? 'extended'} onChange={(e) => s.set({ chatMode: e.target.value as typeof s.chatMode })}>
+            <option value="extended">原文 + 领域拓展（默认）</option>
+            <option value="strict">严格仅原文（严谨查证）</option>
+          </select>
+          <div className="hint">默认先据原文作答并标页码，未明说时结合领域知识补充；「严格仅原文」仅基于文档作答</div>
+        </div>
+        <div className="field">
+          <label>问答正文上下文</label>
+          <select
+            className="select"
+            value={s.chatContextMode ?? 'smart'}
+            onChange={(e) => s.set({ chatContextMode: e.target.value as typeof s.chatContextMode })}
+          >
+            <option value="smart">智能检索（省 Token，推荐无缓存接口）</option>
+            <option value="full">附带全文（超长文档自动 BM25）</option>
+            <option value="none">仅当前引用与对话记忆（最省 Token）</option>
+          </select>
+          <div className="hint">智能检索通过本地 BM25 挑选首页 + 当前页 + 最相关页；旧图自动占位并后台滚动压缩记忆</div>
+        </div>
+      </div>
+      <div className="grid2">
+        <div className="field">
           <label>选中文字后</label>
           <select className="select" value={s.selectionAction} onChange={(e) => s.set({ selectionAction: e.target.value as typeof s.selectionAction })}>
             <option value="popup">显示浮动工具栏</option>
@@ -1788,7 +1811,7 @@ function PromptsSection() {
   const fields: { key: keyof PromptTemplates; label: string; vars: string; note?: string }[] = [
     { key: 'translateSystem', label: '翻译', vars: '{{from}} {{to}} {{glossary}} {{context}}' },
     { key: 'explainSystem', label: '解释', vars: '{{to}}' },
-    { key: 'chatSystem', label: '问答', vars: '{{to}} {{title}}', note: '问答面板的「原文 + 领域拓展 / 严格仅原文」模式规则会自动附加在末尾' },
+    { key: 'chatSystem', label: '问答', vars: '{{to}} {{title}}', note: '「翻译与问答」设置中的「原文 + 领域拓展 / 严格仅原文」模式规则会自动附加在末尾' },
   ];
   return (
     <>

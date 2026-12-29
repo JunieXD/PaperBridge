@@ -1446,21 +1446,6 @@ a {
   padding: 10px;
   flex: none;
 }
-.chat-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-  flex-wrap: wrap;
-}
-.chat-toggle-pill {
-  border-color: var(--border);
-  background: var(--bg);
-}
-.chat-toggle-pill.active {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-}
 .chat-compose {
   display: flex;
   align-items: flex-end;
@@ -4610,18 +4595,6 @@ body {
     flex-wrap: nowrap;
     gap: 4px;
     padding: 6px 8px;
-  }
-  .chat-controls {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-bottom: 2px;
-  }
-  .chat-controls::-webkit-scrollbar {
-    display: none;
-  }
-  .chat-controls > * {
-    flex: none;
   }
   .ctx-backdrop {
     display: block;
