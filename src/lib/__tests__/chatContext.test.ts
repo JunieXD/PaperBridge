@@ -6,6 +6,7 @@ import {
   MAX_MEMORY_SUMMARY_CHARS,
   buildCompactedChatHistory,
   buildCompactionMessages,
+  buildSubSessionChatHistory,
   compileInstantMemory,
   estimateImageTokens,
   estimatePayloadTokens,
@@ -246,5 +247,43 @@ describe('DeepSeek Harness-inspired chatContext helpers', () => {
       { memoryCoveredCount: 0 },
     );
     expect(uncoveredRule.apiMessages[0].content).toContain('以后回答一律先给结论');
+  });
+
+  it('builds hidden alternating sub-session checkpoint separating parent context and focused selection', () => {
+    const oldImg = { mimeType: 'image/jpeg' as const, data: 'OLD', pageIndex: 2 };
+    const curImg = { mimeType: 'image/jpeg' as const, data: 'CUR', pageIndex: 4 };
+    const seed = {
+      selectedText: '闭集等价于包含所有极限点',
+      parentPinnedRules: '- 推导不要跳步',
+      parentMemorySummary: '- Q1 已定义 C_4 = Z',
+      sourceTurnQuestion: '这个为什么闭而非开？',
+      sourceTurnAnswer: '补集是开区间并集，且闭集等价于包含所有极限点 (p.2)。',
+    };
+
+    const single = buildSubSessionChatHistory([{ role: 'user', content: '能举个反例吗？', images: [curImg] }], seed);
+    expect(single.hasCheckpoint).toBe(true);
+    expect(single.apiMessages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(single.apiMessages[0].content).toContain('推导不要跳步');
+    expect(single.apiMessages[0].content).toContain('<parent_conversation_context>');
+    expect(single.apiMessages[0].content).toContain('<focused_selection>');
+    expect(single.apiMessages[0].content).toContain('闭集等价于包含所有极限点');
+    expect(single.apiMessages[2].images).toEqual([curImg]);
+
+    const subHistory: ChatMessage[] = [
+      { role: 'user', content: '先解释极限点定义', images: [oldImg] },
+      { role: 'assistant', content: '每个邻域都含集合中异于该点的点。' },
+      { role: 'user', content: '孤立点算不算？' },
+      { role: 'assistant', content: '孤立点不是极限点。' },
+      { role: 'user', content: '再看这张图', images: [curImg] },
+    ];
+    const multi = buildSubSessionChatHistory(subHistory, seed, { stripCurrentImages: true });
+    expect(multi.apiMessages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+    expect(multi.apiMessages[0].content).toContain('<sub_session_memory>');
+    expect(multi.apiMessages[0].content).toContain('极限点定义');
+    expect(multi.apiMessages[4].images).toBeUndefined();
+    expect(multi.apiMessages[4].content).toContain('[当前截图已卸载以适配上下文上限]');
+    // Source array untouched
+    expect(subHistory[0].images).toHaveLength(1);
+    expect(subHistory[4].images).toHaveLength(1);
   });
 });

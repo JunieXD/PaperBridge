@@ -451,6 +451,107 @@ export function buildCompactedChatHistory(
   };
 }
 
+export interface SubSessionSeed {
+  selectedText: string;
+  parentPinnedRules?: string;
+  parentMemorySummary?: string;
+  sourceTurnQuestion?: string;
+  sourceTurnAnswer?: string;
+}
+
+/**
+ * Assemble an ephemeral sub-session API payload with parent context and the highlighted selection
+ * clearly labeled inside a hidden checkpoint pair (never shown in the sub-session UI).
+ */
+export function buildSubSessionChatHistory(
+  subHistory: readonly ChatMessage[],
+  seed: SubSessionSeed,
+  opts?: { recentPrior?: number; stripCurrentImages?: boolean },
+): {
+  apiMessages: ChatMessage[];
+  recentStartIndex: number;
+  prunedOldImages: number;
+  hasCheckpoint: boolean;
+} {
+  if (subHistory.length === 0) {
+    return { apiMessages: [], recentStartIndex: 0, prunedOldImages: 0, hasCheckpoint: false };
+  }
+
+  const rawCurrent = subHistory[subHistory.length - 1];
+  const current: ChatMessage =
+    opts?.stripCurrentImages && rawCurrent.images?.length
+      ? {
+          role: rawCurrent.role,
+          content: rawCurrent.content.trim()
+            ? `[当前截图已卸载以适配上下文上限]\n${rawCurrent.content}`
+            : '[当前截图已卸载以适配上下文上限]',
+        }
+      : rawCurrent;
+
+  const recentPrior = Math.max(0, opts?.recentPrior ?? RECENT_HISTORY_MESSAGES);
+  const prior = subHistory.slice(0, -1);
+  let recentStartIndex = Math.max(0, prior.length - recentPrior);
+  while (recentStartIndex < prior.length && prior[recentStartIndex].role === 'assistant') {
+    recentStartIndex++;
+  }
+
+  const recentRaw = prior.slice(recentStartIndex);
+  let prunedOldImages = 0;
+  for (const m of recentRaw) {
+    if (m.images?.length) prunedOldImages += m.images.length;
+  }
+  const prunedRecent = recentRaw.map(prunePriorMessage);
+
+  const olderSubSlice = prior.slice(0, recentStartIndex);
+  const olderSubMemory =
+    olderSubSlice.length > 0 ? compileInstantMemory({ slice: olderSubSlice, maxChars: 600 }) : '';
+
+  const sections: string[] = [];
+  if (seed.parentPinnedRules?.trim()) {
+    sections.push(`本会话用户指定的持久回答要求（后续每轮均须严格遵守）：\n${seed.parentPinnedRules.trim()}`);
+  }
+
+  const parentParts: string[] = [];
+  if (seed.parentMemorySummary?.trim()) {
+    parentParts.push(seed.parentMemorySummary.trim());
+  }
+  if (seed.sourceTurnQuestion?.trim() || seed.sourceTurnAnswer?.trim()) {
+    const turnLines: string[] = [];
+    if (seed.sourceTurnQuestion?.trim()) turnLines.push(`问：${truncateText(seed.sourceTurnQuestion, 240)}`);
+    if (seed.sourceTurnAnswer?.trim()) turnLines.push(`答：${truncateText(seed.sourceTurnAnswer, 700)}`);
+    parentParts.push(`来源轮次摘要：\n${turnLines.join('\n')}`);
+  }
+  if (parentParts.length > 0) {
+    sections.push(`<parent_conversation_context>\n${parentParts.join('\n\n')}\n</parent_conversation_context>`);
+  }
+
+  sections.push(
+    `<focused_selection>\n用户在主会话中框选并希望深入追问的重点片段（该上下文仅传给模型、不在页面重复展示；请直接结合主会话背景与论文原文围绕此片段作答）：\n${truncateText(seed.selectedText, 1200)}\n</focused_selection>`,
+  );
+
+  if (olderSubMemory) {
+    sections.push(`<sub_session_memory>\n${olderSubMemory}\n</sub_session_memory>`);
+  }
+
+  const checkpointPair: ChatMessage[] = [
+    {
+      role: 'user',
+      content: `<sub_session_checkpoint>\n${sections.join('\n\n')}\n</sub_session_checkpoint>`,
+    },
+    {
+      role: 'assistant',
+      content: '已收到主会话背景及你框选的重点片段，我将围绕该片段继续为你解答。',
+    },
+  ];
+
+  return {
+    apiMessages: [...checkpointPair, ...prunedRecent, current],
+    recentStartIndex,
+    prunedOldImages,
+    hasCheckpoint: true,
+  };
+}
+
 /** Token-driven compaction trigger aligned with `dsh-token-meter` & `dsh-compaction-instant`. */
 export function evaluateCompactionPlan(
   messages: readonly ChatMessage[],
