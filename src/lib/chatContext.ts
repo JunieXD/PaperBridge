@@ -242,8 +242,9 @@ export function compileInstantMemory(opts: {
           : '[图] '
         : '';
       const qCore = truncateText(stripLeadingQuotes(m.content) || m.content.replace(/\s+/g, ' ').trim(), 65);
+      const qLabel = qCore ? `${imgTag}${qCore}` : imgTag.trim() || '[图]';
       const aPoints = assistant ? extractAnswerKeypoints(assistant.content) : '';
-      const entry = aPoints ? `- Q${turnNo} ${imgTag}${qCore} → ${aPoints}` : `- Q${turnNo} ${imgTag}${qCore}`;
+      const entry = aPoints ? `- Q${turnNo} ${qLabel} → ${aPoints}` : `- Q${turnNo} ${qLabel}`;
       if (!regularBullets.includes(entry)) regularBullets.push(entry);
       turnNo++;
     } else if (m.role === 'assistant') {

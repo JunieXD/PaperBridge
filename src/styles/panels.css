@@ -323,6 +323,10 @@
     margin-bottom: 8px;
   }
 
+  .ask > .shots:last-child {
+    margin-bottom: 0;
+  }
+
   .shot {
     display: block;
     border-radius: var(--r-field);

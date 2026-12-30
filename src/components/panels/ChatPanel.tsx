@@ -800,7 +800,8 @@ export function ChatPanel() {
     ctrl.signal.addEventListener('abort', smoother.stop);
     const s = useSettings.getState();
     const mode = s.chatMode ?? 'extended';
-    const finalText = trimmed || '请结合论文内容详细解读这张图表。';
+    const finalText = trimmed;
+    const fallbackTitle = attached[0]?.pageIndex !== undefined ? `第 ${attached[0].pageIndex + 1} 页截图` : '截图提问';
     const userMsg: ChatMessage = attached.length ? { role: 'user', content: finalText, images: attached } : { role: 'user', content: finalText };
     const history = [...shown, userMsg];
     const id = chat?.id ?? uid();
@@ -831,7 +832,7 @@ export function ChatPanel() {
         await db.chats.put({
           id,
           docId,
-          title: chat?.title ?? finalText.slice(0, 40),
+          title: chat?.title ?? (finalText.slice(0, 40) || fallbackTitle),
           messages: history,
           updatedAt: Date.now(),
           ...(existingMemorySummary ? { memorySummary: existingMemorySummary } : {}),

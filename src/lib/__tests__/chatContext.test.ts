@@ -316,4 +316,17 @@ describe('DeepSeek Harness-inspired chatContext helpers', () => {
     const emptyNested = buildNestedParentSummary({ selectedText: '   ' }, []);
     expect(emptyNested).toBe('');
   });
+
+  it('formats image-only turns cleanly in instant memory without extra spaces', () => {
+    const slice: ChatMessage[] = [
+      { role: 'user', content: '', images: [{ mimeType: 'image/jpeg', data: 'IMG', pageIndex: 2 }] },
+      { role: 'assistant', content: '该图展示了误差随迭代次数的衰减趋势 (p.3)。' },
+      { role: 'user', content: '', images: [{ mimeType: 'image/jpeg', data: 'IMG2' }] },
+    ];
+    const mem = compileInstantMemory({ slice, startTurnNumber: 1 });
+    expect(mem).toContain('- Q1 [p.3 图] → ');
+    expect(mem).not.toContain('  →');
+    expect(mem).toContain('- Q2 [图]');
+    expect(mem).not.toMatch(/\[图\]\s+$/m);
+  });
 });

@@ -63,4 +63,16 @@ describe('chatTurns helpers', () => {
     expect(resolveStickToBottom({ nearBottom: false, prevStick: true, scrollTop: 200, prevScrollTop: 200 })).toBe(true);
     expect(resolveStickToBottom({ nearBottom: false, prevStick: true, scrollTop: 260, prevScrollTop: 200 })).toBe(true);
   });
+
+  it('groups image-only user messages cleanly with empty question and fallback summary', () => {
+    const turns = groupMessagesIntoTurns([
+      { role: 'user', content: '', images: [{ mimeType: 'image/jpeg', data: 'QUJD', pageIndex: 1 }] },
+      { role: 'assistant', content: '图中展示的是网络结构。' },
+    ]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].question).toBe('');
+    expect(turns[0].summary).toBe('[图表提问]');
+    expect(turns[0].imageCount).toBe(1);
+    expect(turns[0].firstImagePage).toBe(1);
+  });
 });

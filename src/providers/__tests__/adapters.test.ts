@@ -220,6 +220,41 @@ describe('LLM adapters', () => {
       },
     ]);
   });
+
+  it('serializes image-only turns with empty content across OpenAI, Anthropic, and Gemini', async () => {
+    const img = { mimeType: 'image/jpeg' as const, data: 'QUJDRA==' };
+    const imageOnly: ChatMessage[] = [{ role: 'user', content: '', images: [img] }];
+
+    const openai = mockedProvider('openai', { model: 'gpt-4o' });
+    if (openai.provider.type !== 'llm') throw new Error('Expected LLM provider');
+    openai.fetch.mockResolvedValueOnce(response('data: [DONE]'));
+    await expect(collect(openai.provider.chat({ messages: imageOnly, signal: openai.signal }))).resolves.toEqual([]);
+    const oaBody = JSON.parse(String(openai.fetch.mock.calls[0][1]?.body));
+    expect(oaBody.messages[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJDRA==' } }],
+    });
+
+    const anthropic = mockedProvider('anthropic', { model: 'claude-sonnet-5-5' });
+    if (anthropic.provider.type !== 'llm') throw new Error('Expected LLM provider');
+    anthropic.fetch.mockResolvedValueOnce(response(event({ type: 'message_stop' }, 'message_stop')));
+    await expect(collect(anthropic.provider.chat({ messages: imageOnly, signal: anthropic.signal }))).resolves.toEqual([]);
+    const anBody = JSON.parse(String(anthropic.fetch.mock.calls[0][1]?.body));
+    expect(anBody.messages[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJDRA==' } }],
+    });
+
+    const gemini = mockedProvider('gemini', { model: 'gemini-2.5-flash' });
+    if (gemini.provider.type !== 'llm') throw new Error('Expected LLM provider');
+    gemini.fetch.mockResolvedValueOnce(response(event({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })));
+    await expect(collect(gemini.provider.chat({ messages: imageOnly, signal: gemini.signal }))).resolves.toEqual(['ok']);
+    const gmBody = JSON.parse(String(gemini.fetch.mock.calls[0][1]?.body));
+    expect(gmBody.contents[0]).toEqual({
+      role: 'user',
+      parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'QUJDRA==' } }],
+    });
+  });
 });
 
 describe('translation adapters', () => {
