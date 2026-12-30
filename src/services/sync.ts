@@ -1202,6 +1202,15 @@ function scheduleAutoSync(delayMs = 2000) {
   }, delayMs);
 }
 
+/** Queue a paper's PDF once it is stored or restored on this device. Other doc updates, such as the reading position, leave the file unchanged. */
+function queueUpload(docId: string) {
+  queueMicrotask(async () => {
+    const [d, b] = await Promise.all([db.docs.get(docId), db.blobs.get(docId)]);
+    if (!b || !d?.hasPdf || !d.hash || d.deletedAt || !useSync.getState().token) return;
+    useSync.getState().enqueueUploads([{ hash: d.hash, docId, title: d.title || d.fileName || docId, size: d.size || b.blob.size }]);
+  });
+}
+
 /** Attach Dexie & settings hooks once at app startup so local changes & deletions auto-sync incrementally. */
 export function initAutoSync() {
   if (autoInit) return;
@@ -1230,48 +1239,24 @@ export function initAutoSync() {
       if (isHooksSuppressed()) return;
       const id = String(primKey ?? (obj as { id?: string })?.id ?? '');
       if (id) useSync.getState().markDirty(name, id);
-      if (name === 'docs' && useSync.getState().token) {
-        const d = obj as Partial<DocRecord> | undefined;
-        if (d?.hasPdf && d.hash && !d.deletedAt && id) {
-          const hash = d.hash;
-          const title = d.title || d.fileName || id;
-          const size = d.size || 0;
-          queueMicrotask(() => {
-            void db.blobs.get(id).then((b) => {
-              if (b && useSync.getState().token) {
-                useSync.getState().enqueueUploads([{ hash, docId: id, title, size: size || b.blob.size }]);
-              }
-            });
-          });
-        }
-      }
       scheduleAutoSync(2000);
     });
-    tbl.hook('updating', (mods, primKey, obj) => {
+    tbl.hook('updating', (mods, primKey) => {
       if (isHooksSuppressed()) return;
       useSync.getState().markDirty(name, String(primKey));
-      if (name === 'docs' && useSync.getState().token) {
-        const next = { ...(obj as Partial<DocRecord>), ...(mods as Partial<DocRecord>) };
-        const id = String(primKey);
-        if (next.hasPdf && next.hash && !next.deletedAt) {
-          const hash = next.hash;
-          const title = next.title || next.fileName || id;
-          const size = next.size || 0;
-          queueMicrotask(() => {
-            void db.blobs.get(id).then((b) => {
-              if (b && useSync.getState().token) {
-                useSync.getState().enqueueUploads([{ hash, docId: id, title, size: size || b.blob.size }]);
-              }
-            });
-          });
-        }
-      }
+      if (name === 'docs' && 'deletedAt' in mods) queueUpload(String(primKey));
       scheduleAutoSync(2500);
       if (mods && typeof mods === 'object' && !('updatedAt' in mods)) {
         return { updatedAt: Date.now() };
       }
     });
   }
+  db.blobs.hook('creating', (primKey) => {
+    if (!isHooksSuppressed()) queueUpload(primKey);
+  });
+  db.blobs.hook('updating', (_mods, primKey) => {
+    if (!isHooksSuppressed()) queueUpload(primKey);
+  });
   db.translations.hook('creating', (primKey, obj) => {
     if (isHooksSuppressed()) return;
     const key = String(primKey ?? (obj as { key?: string })?.key ?? '');
