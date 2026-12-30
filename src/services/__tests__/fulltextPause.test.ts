@@ -21,6 +21,7 @@ vi.mock('../translate', async (importOriginal) => {
       await translateHook?.(opts);
       return texts.map(() => '第一页以及第二页包含一个长度足够进行稳定测试的学术句子翻译示例。');
     }),
+    translateText: vi.fn(actual.translateText),
     cacheWriter: vi.fn(async () => async () => {}),
     describeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };
@@ -43,9 +44,12 @@ vi.mock('../../pdfout/translatePdf', async (importOriginal) => {
 
 import {
   MAX_RESIDENT_RENDERED_PAGES,
+  cachedPageTranslations,
   ensureTranslatedPageRendered,
   evictFullTextSession,
   getFullTextLiveState,
+  getRawParagraphTranslation,
+  hydratePageFromCache,
   isFatalFullTextError,
   isFullTextActive,
   pauseFullText,
@@ -56,7 +60,8 @@ import {
   waitWhilePaused,
 } from '../fulltext';
 import { ProviderError } from '../../providers/types';
-import { NoProviderError } from '../translate';
+import { NoProviderError, getCachedTranslations, getCachedTranslationsDetailed, translateText } from '../translate';
+import { renderSinglePage } from '../../pdfout/translatePdf';
 import { useReader } from '../../store/reader';
 import { saveReaderSnapshot } from '../../store/tabs';
 
@@ -70,6 +75,17 @@ async function makeDummyPdfBytes(lines: string[]): Promise<Uint8Array> {
   return doc.save();
 }
 
+/** Open a one-page paper and translate it. */
+async function openTranslated(line: string, { drawn = true } = {}) {
+  const bytes = await makeDummyPdfBytes([line]);
+  await db.blobs.put({ id: 'doc-a', blob: new Blob([bytes.slice()], { type: 'application/pdf' }) });
+  useReader.getState().open('doc-a', 'Paper A', { numPages: 1 } as unknown as PDFDocumentProxy, 0);
+  await runFullText();
+  if (drawn) await vi.waitFor(() => expect(useReader.getState().pageStates[0]?.status).toBe('done'));
+}
+const paraTexts = () => Object.values(useReader.getState().paraStates).map((p) => p.translation);
+const hits = (result: string) => async (texts: string[]) => texts.map(() => ({ result, kind: 'manual' as const, manual: true }));
+
 describe('full-text translation pause, resume, and multi-document concurrency', () => {
   beforeEach(async () => {
     stopAllFullText();
@@ -79,6 +95,9 @@ describe('full-text translation pause, resume, and multi-document concurrency', 
     translateCalls.length = 0;
     onFirstBatch = () => {};
     translateHook = null;
+    vi.mocked(translateText).mockClear();
+    vi.mocked(getCachedTranslations).mockImplementation(async (texts) => texts.map(() => ''));
+    vi.mocked(getCachedTranslationsDetailed).mockImplementation(async (texts) => texts.map(() => ({ result: '', kind: 'miss' as const, manual: false })));
     await db.blobs.clear();
     useReader.getState().close();
     useSettings.getState().set({ concurrency: 1, batchSize: 1 });
@@ -133,6 +152,103 @@ describe('full-text translation pause, resume, and multi-document concurrency', 
       expect(useReader.getState().pageStates[0]?.status).toBe('done');
       expect(useReader.getState().pageStates[1]?.status).toBe('done');
     });
+  });
+
+  it('keeps translating when cloud sync delivers translations in the middle of a run', async () => {
+    const bytes = await makeDummyPdfBytes([
+      'Page one contains an academic sentence long enough to translate cleanly.',
+      'Page two contains another academic sentence long enough to translate cleanly.',
+    ]);
+    await db.blobs.put({ id: 'doc-a', blob: new Blob([bytes.slice()], { type: 'application/pdf' }) });
+    useReader.getState().open('doc-a', 'Paper A', { numPages: 2 } as unknown as PDFDocumentProxy, 0);
+    onFirstBatch = () => useReader.getState().bumpCacheVersion();
+
+    await runFullText();
+
+    expect(translateCalls.length).toBe(2);
+    await vi.waitFor(() => {
+      expect(useReader.getState().pageStates[0]?.status).toBe('done');
+      expect(useReader.getState().pageStates[1]?.status).toBe('done');
+    });
+  });
+
+  it('shows a translation edited on another device once sync has delivered it', async () => {
+    await openTranslated('Page one contains an academic sentence long enough to translate cleanly.');
+    const drawn = useReader.getState().pageStates[0].bytes;
+    const edited = '另一台设备上修改过的译文，长度足够通过这一页的译文检查。';
+    vi.mocked(getCachedTranslationsDetailed).mockImplementation(hits(edited));
+
+    await hydratePageFromCache(0);
+    expect(paraTexts()).not.toContain(edited);
+    useReader.getState().bumpCacheVersion();
+    await hydratePageFromCache(0);
+    expect(paraTexts()).toEqual([edited]);
+    await vi.waitFor(() => {
+      const st = useReader.getState().pageStates[0];
+      expect(st.status).toBe('done');
+      expect(st.bytes).not.toBe(drawn);
+    });
+  });
+
+  it('ends up with the newest translation when a second sync arrives while the cache is being read', async () => {
+    await openTranslated('Page one contains an academic sentence long enough to translate cleanly.');
+    const [first, second] = ['第一次同步送来的译文，长度足够通过检查，可以正常显示。', '第二次同步送来的译文，长度足够通过检查，可以正常显示。'];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((res) => {
+      releaseFirst = res;
+    });
+    const read = vi.mocked(getCachedTranslationsDetailed);
+    read.mockClear();
+    read.mockImplementationOnce(async (list) => {
+      await gate;
+      return hits(first)(list);
+    });
+    useReader.getState().bumpCacheVersion();
+    const one = hydratePageFromCache(0);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    read.mockImplementation(async (list) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return hits(second)(list);
+    });
+    useReader.getState().bumpCacheVersion();
+    const two = hydratePageFromCache(0);
+    releaseFirst();
+    await Promise.all([one, two]);
+    expect(paraTexts()).toEqual([second]);
+  });
+
+  it('keeps an edit that arrives while a rejected translation is being repaired', async () => {
+    let releaseRepair!: () => void;
+    const gate = new Promise<void>((res) => {
+      releaseRepair = res;
+    });
+    vi.mocked(translateText).mockImplementationOnce(async () => {
+      await gate;
+      return '模型重新给出的译文，保留了数字 4217，长度足够通过检查。';
+    });
+    await openTranslated('The corpus contains 4217 sentences that are long enough to translate cleanly.', { drawn: false });
+    await vi.waitFor(() => expect(translateText).toHaveBeenCalledTimes(1));
+
+    const edited = '另一台设备上改过的译文，数字 4217 也在，长度足够通过检查。';
+    vi.mocked(getCachedTranslationsDetailed).mockImplementation(hits(edited));
+    useReader.getState().bumpCacheVersion();
+    await hydratePageFromCache(0);
+    releaseRepair();
+    await vi.waitFor(() => expect(useReader.getState().pageStates[0]?.status).toBe('done'));
+    await new Promise((r) => setTimeout(r, 20));
+    const raw = vi.mocked(renderSinglePage).mock.calls.at(-1)![2];
+    expect(raw).toEqual([edited]);
+    expect(paraTexts()).toEqual([edited]);
+  });
+
+  it('exports and edits what sync has delivered, even for a page that has not been shown since', async () => {
+    await openTranslated('Page one contains an academic sentence long enough to translate cleanly.');
+    const edited = '另一台设备上修改过的译文，长度足够通过这一页的译文检查。';
+    vi.mocked(getCachedTranslations).mockImplementation(async (list) => list.map(() => edited));
+    vi.mocked(getCachedTranslationsDetailed).mockImplementation(hits(edited));
+    const exported = await cachedPageTranslations(0);
+    expect([...exported.values()]).toEqual([edited]);
+    expect(await getRawParagraphTranslation(0, [...exported.keys()][0])).toBe(edited);
   });
 
   it('waitWhilePaused returns immediately when not paused and stopFullText clears paused flag', async () => {

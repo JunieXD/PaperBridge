@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, sha256Hex, type DocRecord } from '../../db/db';
+import { useReader } from '../../store/reader';
 import { useSettings } from '../../store/settings';
 import { emptyDirty, emptyTombstones, normalizeDirty, useSync } from '../../store/sync';
 import { accountKey, clearLocalWorkspace, decryptPayload, deriveKeyB64, encryptPayload, ensurePdfBlobDownloaded, initAutoSync, loginAccount, logoutAccount, retryPendingUploads, selectPrefetchCandidates, syncNow, triggerPdfPrefetch, UnsyncedLogoutError } from '../sync';
@@ -497,6 +498,38 @@ describe('E2E sync encryption, account isolation, and update semver check', () =
       expect(sentComments).toEqual(['draft v1', 'local edit v2']);
     });
     expect(useSync.getState().dirty.notes.n1).toBeUndefined();
+  });
+
+  it('asks views to re-read the cache only for translations this device does not have yet', async () => {
+    const now = Date.now();
+    const own = { key: 't1', docId: 'd1', source: 'hello', result: '你好', createdAt: now, updatedAt: now };
+    await db.translations.put(own);
+    useSync.getState().set({
+      serverUrl: 'https://sync.example.com',
+      username: 'alice',
+      lastAccountKey: accountKey('https://sync.example.com', 'alice'),
+      token: 'tok-alice',
+      lastRevision: 1,
+      dirty: { ...emptyDirty(), translations: { t1: 1 } },
+      dirtySeq: 1,
+    });
+    let revision = 1;
+    let translations: Record<string, unknown> = { t1: own };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      revision++;
+      const state = { revision, updatedAt: now, docs: {}, collections: {}, notes: {}, inks: {}, glossary: {}, chats: {}, translations, settings: null, deleted: emptyTombstones() };
+      return new Response(JSON.stringify({ mode: 'delta', revision, updatedAt: now, missingBlobs: [], state }), { status: 200 });
+    });
+    const { cacheVersion, transVersion } = useReader.getState();
+
+    await syncNow();
+    expect(useReader.getState().cacheVersion).toBe(cacheVersion);
+
+    translations = { t1: { ...own, result: '您好', updatedAt: now + 1 } };
+    await syncNow();
+    expect((await db.translations.get('t1'))?.result).toBe('您好');
+    expect(useReader.getState().cacheVersion).toBe(cacheVersion + 1);
+    expect(useReader.getState().transVersion).toBe(transVersion);
   });
 
   it('tracks failed PDF uploads in persistent queue, blocks unsafe logout, and clears after retry succeeds', async () => {

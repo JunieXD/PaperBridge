@@ -212,8 +212,9 @@ export const TransPageView = memo(function TransPageView({ index, size, box, sca
   const sheetRef = useCallback((el: HTMLDivElement | null) => onRef(index, el), [onRef, index]);
   const st = useReader((s) => s.pageStates[index]);
   const transVersion = useReader((s) => s.transVersion);
+  const cacheVersion = useReader((s) => s.cacheVersion);
   /** 去本地缓存里找过译文没有，记的是译文的版本号：正在找的，和找完了的 */
-  const asked = useRef(-1);
+  const asked = useRef('');
   const [looked, setLooked] = useState(-1);
   const showOriginal = st?.status === 'skipped';
   const bytes = st?.status === 'done' ? st.bytes : undefined;
@@ -221,17 +222,18 @@ export const TransPageView = memo(function TransPageView({ index, size, box, sca
   const shown = !!bytes || showOriginal;
   const drawn = near && (showOriginal ? drawnFrom === 'original' : !!bytes && drawnFrom === bytes);
 
-  // 有缓存的译文直接显示，不用调接口；读完了才算数
+  // 有缓存的译文直接显示，不用调接口；读完了才算数。同步送来新译文后，已经显示的页也再读一次
   useEffect(() => {
-    if (!near || st || asked.current === transVersion) return;
-    asked.current = transVersion;
+    const version = `${transVersion}/${cacheVersion}`;
+    if (!near || (st && !bytes) || asked.current === version) return;
+    asked.current = version;
     void hydratePageFromCache(index)
       .catch((e) => {
         console.error('hydrate page', index, e);
-        if (asked.current === transVersion) asked.current = -1;
+        if (asked.current === version) asked.current = '';
       })
       .then(() => setLooked(transVersion));
-  }, [near, st, transVersion, index]);
+  }, [near, st, bytes, transVersion, cacheVersion, index]);
 
   // 占内存太多时译文页会被放掉，回到眼前再从本地缓存排一次版
   useEffect(() => {

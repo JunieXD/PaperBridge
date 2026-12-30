@@ -10,10 +10,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
 export type { PDFDocumentProxy };
 
-const ASSETS = `${import.meta.env.BASE_URL}pdfjs/`;
-const CMAP_URL = `${ASSETS}cmaps/`;
-const FONT_URL = `${ASSETS}standard_fonts/`;
-const WASM_URL = `${ASSETS}wasm/`;
+// pdf.js fetches these from its worker, where a relative URL would resolve against the worker script in assets/
+const assetUrl = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir}/`, document.baseURI).href;
 
 export type PDFLoadingTask = ReturnType<typeof pdfjs.getDocument>;
 
@@ -26,13 +24,13 @@ export function openPdf(data: ArrayBuffer | Uint8Array, worker?: InstanceType<ty
   return pdfjs.getDocument({
     data: data instanceof Uint8Array ? data : new Uint8Array(data),
     worker,
-    cMapUrl: CMAP_URL,
+    cMapUrl: assetUrl('cmaps'),
     cMapPacked: true,
-    standardFontDataUrl: FONT_URL,
+    standardFontDataUrl: assetUrl('standard_fonts'),
     // translated pages draw latin text with the (non-embedded) standard 14 fonts: render them with pdf.js'
     // bundled font data everywhere instead of whatever system font happens to match "Times" (squashed glyphs)
     useSystemFonts: false,
-    wasmUrl: WASM_URL,
+    wasmUrl: assetUrl('wasm'),
   });
 }
 

@@ -136,9 +136,9 @@ export function ParallelPanel() {
 
 function PageSection({ pageIndex, root, issues }: { pageIndex: number; root: React.RefObject<HTMLDivElement | null>; issues: Map<string, DiagnosticIssue> }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [loaded, setLoaded] = useState<{ v: number; paras: Paragraph[]; error?: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ v: string; paras: Paragraph[]; error?: string } | null>(null);
   const [visible, setVisible] = useState(false);
-  const transVersion = useReader((s) => s.transVersion);
+  const version = useReader((s) => `${s.transVersion}/${s.cacheVersion}`);
 
   useEffect(() => {
     const el = ref.current;
@@ -149,16 +149,16 @@ function PageSection({ pageIndex, root, issues }: { pageIndex: number; root: Rea
   }, [root]);
 
   useEffect(() => {
-    if (!visible || loaded?.v === transVersion) return;
+    if (!visible || loaded?.v === version) return;
     let off = false;
     hydratePageFromCache(pageIndex).then(
-      (p) => !off && setLoaded({ v: transVersion, paras: p }),
-      (e) => !off && setLoaded({ v: transVersion, paras: [], error: e instanceof Error ? e.message : String(e) }),
+      (p) => !off && setLoaded({ v: version, paras: p }),
+      (e) => !off && setLoaded({ v: version, paras: [], error: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       off = true;
     };
-  }, [visible, loaded, pageIndex, transVersion]);
+  }, [visible, loaded, pageIndex, version]);
 
   const paras = loaded?.paras.filter(isTranslatable);
   return (
