@@ -12,7 +12,7 @@ describe('E2E sync encryption, account isolation, and update semver check', () =
     vi.restoreAllMocks();
     await clearLocalWorkspace();
     useSync.getState().clearAuth();
-    useSync.getState().set({ serverUrl: 'https://sync.example.com', pdfPrefetchMode: 'ondemand' });
+    useSync.getState().set({ serverUrl: 'https://sync.example.com', pdfPrefetchMode: 'ondemand', autoSync: true });
   });
 
   it('round-trips AES-256-GCM settings encryption with PBKDF2 derived key and rejects wrong password', async () => {
@@ -637,6 +637,57 @@ describe('E2E sync encryption, account isolation, and update semver check', () =
     expect(useSync.getState().token).toBe('');
   });
 
+  it('queues a PDF for upload when it is stored or restored on this device, not when the reading position or metadata changes', async () => {
+    initAutoSync();
+    const now = Date.now();
+    const doc = (id: string, over: Partial<DocRecord> = {}): DocRecord => ({
+      id,
+      title: id,
+      fileName: `${id}.pdf`,
+      size: 4,
+      pageCount: 9,
+      addedAt: now,
+      lastOpenedAt: 0,
+      lastPage: 0,
+      hash: id,
+      meta: { title: id, authors: [], type: 'article' },
+      metaSource: 'pdf',
+      tags: [],
+      collectionIds: [],
+      starred: false,
+      status: 'unread',
+      hasPdf: true,
+      updatedAt: now,
+      ...over,
+    });
+    const pdf = (id: string) => ({ id, blob: new Blob(['%PDF']) });
+    const queued = () => Object.keys(useSync.getState().pendingUploads).sort();
+    useSync.getState().set({ token: 'tok-alice', autoSync: false });
+    await db.docs.bulkPut([doc('read'), doc('attached', { hash: '', hasPdf: false }), doc('reattached'), doc('restored', { deletedAt: now })]);
+    await db.blobs.bulkPut([pdf('restored'), pdf('read')]);
+    await vi.waitFor(() => expect(queued()).toEqual(['read']));
+    useSync.getState().set({ pendingUploads: {}, dirty: emptyDirty() });
+    const attach = (d: DocRecord) =>
+      db.transaction('rw', db.docs, db.blobs, async () => {
+        await db.docs.put(d);
+        await db.blobs.put(pdf(d.id));
+      });
+
+    await db.docs.update('read', { lastPage: 3 });
+    await db.docs.update('read', { lastOpenedAt: now, status: 'reading', updatedAt: now + 1 });
+    await db.docs.update('read', { title: 'Renamed', meta: { title: 'Renamed', authors: [], type: 'article' } });
+    await attach(doc('imported'));
+    await attach(doc('attached', { hash: 'new-attached' }));
+    await attach(doc('reattached'));
+    await db.transaction('rw', db.docs, () => db.docs.update('restored', { deletedAt: undefined }));
+    await vi.waitFor(() => expect(queued()).toEqual(['imported', 'new-attached', 'reattached', 'restored']));
+
+    await attach(doc('attached', { hash: 'replaced' }));
+    await vi.waitFor(() => expect(queued()).toContain('replaced'));
+    expect(queued()).not.toContain('read');
+    expect(useSync.getState().dirty.docs).toHaveProperty('read');
+  });
+
   it('does not loop syncNow when pendingUploads or unsendable dirtySettings exist', async () => {
     const now = Date.now();
     useSync.getState().set({
@@ -644,6 +695,7 @@ describe('E2E sync encryption, account isolation, and update semver check', () =
       username: 'alice',
       lastAccountKey: accountKey('https://sync.example.com', 'alice'),
       token: 'tok-alice',
+      autoSync: false,
       syncSettings: false,
       dirtySettings: true,
       dirtySettingsSeq: 5,
