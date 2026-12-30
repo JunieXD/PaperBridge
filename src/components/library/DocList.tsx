@@ -117,6 +117,7 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
       type="button"
       className="tool sm star"
       aria-label={d.starred ? '取消星标' : '添加星标'}
+      data-tip={d.starred ? '取消星标' : '添加星标'}
       aria-pressed={d.starred}
       onClick={(e) => {
         e.stopPropagation();
@@ -165,8 +166,10 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
       }}
     >
       <span className="item-lead">
+        <span className="item-icon" aria-hidden="true">
+          <Icon name={d.hasPdf ? 'file' : 'nofile'} size="sm" />
+        </span>
         <input type="checkbox" className="tick" checked={checked} aria-label="选中这篇" onClick={(e) => e.stopPropagation()} onChange={() => toggleCheck(d.id)} />
-        {star}
       </span>
       <div className="item-main">
         <div className="item-head">
@@ -208,19 +211,22 @@ const DocRow = memo(function DocRow({ d, table, isOpen, hasNotes, renaming, dupl
       <span className="item-time clip" title={d.lastOpenedAt ? `最近打开：${formatFullDateTime(d.lastOpenedAt)}` : '尚未打开'}>
         {d.lastOpenedAt ? formatShortTime(d.lastOpenedAt) : ''}
       </span>
-      <button
-        type="button"
-        className="tool sm item-more"
-        aria-label="更多操作"
-        onClick={(e) => {
-          e.stopPropagation();
-          const r = e.currentTarget.getBoundingClientRect();
-          onMenu(d, r.right, r.bottom + 4);
-        }}
-        onDoubleClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="more" size="sm" />
-      </button>
+      <span className="item-actions">
+        {star}
+        <button
+          type="button"
+          className="tool sm item-more"
+          aria-label="更多操作"
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onMenu(d, r.right, r.bottom + 4);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <Icon name="more" size="sm" />
+        </button>
+      </span>
     </div>
   );
 });
@@ -242,7 +248,7 @@ export function DocList({ docs, table, empty, row }: { docs: DocRecord[]; table:
   return (
     <div className="items scroll" data-table={table || undefined} role="grid" aria-label="论文">
       {table && docs.length > 0 && (
-        <div className="item-headrow" role="row">
+        <div className="item-headrow" role="row" data-picking={checked.length > 0 || undefined}>
           <span className="item-lead">
             <input type="checkbox" className="tick" aria-label="全选" checked={all} onChange={() => useLibrary.getState().setChecked(all ? [] : docs.map((d) => d.id))} />
           </span>
