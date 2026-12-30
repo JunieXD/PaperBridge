@@ -40,7 +40,12 @@ function Sheet({ open, state, onClose, title, size = 'md', className = '', foote
     const before = document.activeElement as HTMLElement | null;
     const el = ref.current;
     if (el && !el.contains(before)) (el.querySelector<HTMLElement>('[autofocus],[data-autofocus]') ?? el).focus({ preventScroll: true });
-    return () => before?.focus?.({ preventScroll: true });
+    return () => {
+      const active = document.activeElement;
+      if (before?.isConnected && (!active || active === document.body || el?.contains(active))) {
+        before.focus?.({ preventScroll: true });
+      }
+    };
   }, [open]);
 
   const trap = (e: React.KeyboardEvent) => {

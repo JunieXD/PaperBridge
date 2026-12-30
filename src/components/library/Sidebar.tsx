@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Collection, DocRecord } from '../../db/db';
 import { scanDataTransfer, type FolderScanResult } from '../../library/folder';
 import {
@@ -36,22 +36,38 @@ interface Props {
 }
 
 function NameInput({ initial = '', label, onDone }: { initial?: string; label: string; onDone: (name: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const finished = useRef(false);
+  const done = (name: string | null) => {
+    if (finished.current) return;
+    finished.current = true;
+    onDone(name);
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollIntoView({ block: 'nearest' });
+    el.focus({ preventScroll: true });
+    el.select();
+  }, []);
   return (
     <input
+      ref={ref}
       className="input sm side-name"
       autoFocus
       aria-label={label}
       placeholder={label}
       defaultValue={initial}
-      onFocus={(e) => e.target.select()}
-      onBlur={(e) => onDone(e.target.value.trim() || null)}
+      onBlur={(e) => done(e.target.value.trim() || null)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
-        if (e.key === 'Enter') e.currentTarget.blur();
-        else if (e.key === 'Escape') {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          done(e.currentTarget.value.trim() || null);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
           e.stopPropagation();
-          e.currentTarget.value = initial;
-          onDone(null);
+          done(null);
         }
       }}
     />

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from './Icon';
 import { LayerOpen } from './layer';
+import { shouldRestoreMenuFocus } from './menuFocus';
 import { Popover, type Anchor } from './Popover';
 
 const CloseMenu = createContext<() => void>(() => {});
@@ -58,7 +59,11 @@ export function Menu({ open, onClose, anchor, side = 'bottom', align = 'start', 
     const before = document.activeElement as HTMLElement | null;
     // 用键盘打开的，直接落到第一项上
     if (before?.matches(':focus-visible')) focusFirst();
-    return () => before?.focus?.({ preventScroll: true });
+    return () => {
+      if (before?.isConnected && shouldRestoreMenuFocus(document.activeElement, document.body)) {
+        before.focus?.({ preventScroll: true });
+      }
+    };
   }, [open]);
   return (
     <Popover open={open} onClose={onClose} anchor={anchor} side={side} align={align} role="menu" label={label} className={`menu ${className}`} onKeyDown={(e) => moveFocus(e, onClose)}>
