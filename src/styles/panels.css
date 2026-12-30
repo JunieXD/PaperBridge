@@ -347,32 +347,58 @@
     height: 96px;
   }
 
+  .composer > .shots {
+    justify-content: flex-start;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding-top: 2px;
+  }
+
+  .composer:has(> .shots) > textarea {
+    min-height: 30px;
+  }
+
   .shot-new {
     position: relative;
+    flex: none;
+  }
+
+  .shot-new .shot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 40px;
+    min-width: 40px;
+    max-width: 72px;
+    border-radius: calc(var(--r-field) - 2px);
+    box-shadow: 0 0 0 1px var(--rule-2);
   }
 
   .shot-new img {
-    width: 76px;
-    height: 56px;
-    object-fit: cover;
+    display: block;
+    width: auto;
+    height: 100%;
+    max-width: 72px;
+    max-height: 40px;
+    object-fit: contain;
   }
 
   .shot-x {
     position: absolute;
-    top: -6px;
-    right: -6px;
+    top: -5px;
+    right: -5px;
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     background-color: var(--invert);
     color: var(--invert-ink);
   }
 
   .shot-x .i {
-    width: 12px;
-    height: 12px;
+    width: 10px;
+    height: 10px;
   }
 
   .shot-view {

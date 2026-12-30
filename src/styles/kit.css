@@ -589,7 +589,7 @@
     field-sizing: content;
   }
 
-  .composer > div {
+  .composer > div:not(.shots) {
     display: flex;
     align-items: center;
     justify-content: flex-end;
