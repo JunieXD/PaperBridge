@@ -300,6 +300,7 @@ export function ChatPanel() {
   const stickToBottomRef = useRef(true);
   const isAtBottomRef = useRef(true);
   const prevScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
   const activeTurnRef = useRef(1);
   const backScrollRef = useRef<number | null>(null);
   const scrollRafRef = useRef(0);
@@ -557,6 +558,14 @@ export function ChatPanel() {
   }, []);
 
   const onListScroll = useCallback(() => {
+    const elNow = listRef.current;
+    if (programmaticScrollRef.current && elNow) {
+      programmaticScrollRef.current = false;
+      if (stickToBottomRef.current && elNow.scrollTop >= prevScrollTopRef.current - 2) {
+        prevScrollTopRef.current = elNow.scrollTop;
+        return;
+      }
+    }
     setChatSelState((prev) => (prev ? null : prev));
     if (scrollRafRef.current) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -622,9 +631,12 @@ export function ChatPanel() {
 
   const pinBottomOnly = useCallback(() => {
     const el = listRef.current;
-    if (!el || el.scrollTop + el.clientHeight >= el.scrollHeight) return;
-    el.scrollTop = el.scrollHeight;
-    prevScrollTopRef.current = el.scrollTop;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (el.scrollTop >= maxScroll - 1) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = maxScroll;
+    prevScrollTopRef.current = maxScroll;
   }, []);
 
   // Keep pinned to the bottom as async Dexie data, lazy Markdown/KaTeX, images, or streaming expand height.
@@ -937,7 +949,11 @@ export function ChatPanel() {
         setError(formatChatErrorWithVisionHint(describeError(e), requestHasImages));
       }
     }
+    if (!ctrl.signal.aborted && out) {
+      await smoother.finish(180);
+    }
     smoother.stop();
+    ctrl.signal.removeEventListener('abort', smoother.stop);
     const nextMessages: ChatMessage[] = [...history, { role: 'assistant', content: out }];
     if (out && sub) saveSub(nextMessages);
     if (out && !sub) {

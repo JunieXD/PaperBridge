@@ -3,10 +3,14 @@ import { splitStreamingMarkdownBlocks } from '../lib/chatStream';
 
 const MarkdownBody = lazy(() => import('./MarkdownBody'));
 
+const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+  return <MarkdownBody text={text} />;
+});
+
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <Suspense fallback={<div className="prose keep">{text}</div>}>
-      <MarkdownBody text={text} />
+      <MarkdownBlock text={text} />
     </Suspense>
   );
 });
@@ -14,11 +18,11 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 export const StreamingMarkdown = memo(function StreamingMarkdown({ text }: { text: string }) {
   const { blocks, tail } = useMemo(() => splitStreamingMarkdownBlocks(text), [text]);
   return (
-    <>
+    <Suspense fallback={<div className="prose keep">{text}</div>}>
       {blocks.map((block, i) => (
-        <Markdown key={i} text={block} />
+        <MarkdownBlock key={i} text={block} />
       ))}
-      {tail ? <Markdown text={tail} /> : null}
-    </>
+      {tail ? <MarkdownBlock text={tail} /> : null}
+    </Suspense>
   );
 });

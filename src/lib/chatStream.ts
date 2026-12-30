@@ -2,6 +2,22 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const TABLE_ROW_RE = /^ {0,3}\|.*\|?\s*$/;
 const CONTINUATION_RE = /^(?:[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>|\|)/;
 const MAYBE_CONTINUATION_PREFIX_RE = /^(?:[ \t]|[-*+]|>|\||\d+(?:[.)])?$)/;
+const TOP_UL_RE = /^[-*+][ \t]+\S/;
+const THEMATIC_BREAK_RE = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const TOP_OL_RE = /^(\d+)[.)][ \t]+\S/;
+const PARTIAL_UL_MARKER_RE = /^[-*+][ \t]+[-*+ \t]*$/;
+const MIN_FRAME_MS = 15;
+
+function matchSplittableListStart(line: string): 'ul' | 'ol-next' | null {
+  if (TOP_UL_RE.test(line) && !THEMATIC_BREAK_RE.test(line)) return 'ul';
+  const m = TOP_OL_RE.exec(line);
+  if (m && Number(m[1]) > 1) return 'ol-next';
+  return null;
+}
+
+function isAnyTopLevelListStart(line: string): boolean {
+  return (TOP_UL_RE.test(line) && !THEMATIC_BREAK_RE.test(line)) || TOP_OL_RE.test(line);
+}
 
 function isSafeNextBlockStart(line: string): boolean {
   return !CONTINUATION_RE.test(line);
@@ -142,6 +158,7 @@ export function splitStreamingMarkdownBlocks(text: string): { blocks: string[]; 
 
   const blocks: string[] = [];
   let blockStart = 0;
+  let blockIsList = false;
   let fenceChar = '';
   let fenceLen = 0;
   let inDollarMath = false;
@@ -180,9 +197,13 @@ export function splitStreamingMarkdownBlocks(text: string): { blocks: string[]; 
             // Monotonicity guard: if the next line is still incomplete and looks like it could
             // turn into a list/quote/table/indented continuation, wait until it settles.
             const maybeContinuation = snl === -1 && MAYBE_CONTINUATION_PREFIX_RE.test(sLine);
-            if (!maybeContinuation && isSafeNextBlockStart(sLine)) {
+            const isListSplit =
+              matchSplittableListStart(sLine) !== null || (!blockIsList && isAnyTopLevelListStart(sLine));
+            const canSplit = (!maybeContinuation && isSafeNextBlockStart(sLine)) || isListSplit;
+            if (canSplit) {
               blocks.push(text.slice(blockStart, scan));
               blockStart = scan;
+              blockIsList = false;
               prevNonEmptyLine = '';
             }
             break;
@@ -193,6 +214,21 @@ export function splitStreamingMarkdownBlocks(text: string): { blocks: string[]; 
       }
       offset = nextOffset;
       continue;
+    }
+
+    // Split tight top-level list items on single-newline boundaries so long lists don't re-parse in full.
+    if (!inDollarMath && !inBracketMath && blockIsList && offset > blockStart && prevNonEmptyLine && !isTableLikeLine(prevNonEmptyLine)) {
+      const maybePartialThematic = nl === -1 && PARTIAL_UL_MARKER_RE.test(line);
+      if (!maybePartialThematic && matchSplittableListStart(line) !== null) {
+        blocks.push(text.slice(blockStart, offset));
+        blockStart = offset;
+        prevNonEmptyLine = '';
+        blockIsList = true;
+      }
+    }
+
+    if (!prevNonEmptyLine && !inDollarMath && !inBracketMath) {
+      blockIsList = isAnyTopLevelListStart(line);
     }
 
     if (!inDollarMath && !inBracketMath) {
@@ -248,10 +284,13 @@ export function snapSafeSliceEnd(text: string, targetEnd: number): number {
   return Math.min(text.length, end);
 }
 
-/** Adaptive catch-up rate (chars/sec): smooth at low backlog, catches up swiftly when bursts arrive. */
+/** Adaptive catch-up rate (chars/sec): gentle flow at normal backlog, catches up smoothly on large bursts. */
 export function computeSmoothRate(backlog: number): number {
   if (backlog <= 0) return 0;
-  return Math.max(36, backlog * 7.5 + (backlog > 120 ? (backlog - 120) * 6 : 0));
+  const base = backlog * 3.2;
+  const high = backlog > 180 ? (backlog - 180) * 3.2 : 0;
+  const surge = backlog > 500 ? (backlog - 500) * 4 : 0;
+  return Math.max(28, base + high + surge);
 }
 
 export interface StreamSmootherOptions {
@@ -264,13 +303,14 @@ export interface StreamSmoother {
   push: (delta: string) => void;
   setTarget: (full: string) => void;
   flush: () => void;
+  finish: (maxWaitMs?: number) => Promise<void>;
   stop: () => void;
   getTarget: () => string;
 }
 
 /**
  * Frame-rate-independent character reveal smoother that turns bursty SSE chunks
- * into a steady, silky stream without blocking or dropping characters.
+ * into a steady, silky stream with velocity damping, 60Hz cadence cap, and slow-frame backpressure.
  */
 export function createStreamSmoother(
   onUpdate: (displayed: string) => void,
@@ -296,8 +336,23 @@ export function createStreamSmoother(
   let displayedLen = 0;
   let carry = 0;
   let rafId = 0;
-  let lastTick = 0;
+  let lastEmitTime = 0;
+  let adaptiveIntervalMs = MIN_FRAME_MS;
+  let velocity = 0;
+  let arrivalRate = 0;
+  let lastPushTime = 0;
+  let finishing = false;
+  let finishDeadline = 0;
+  let finishResolvers: Array<() => void> = [];
   let stopped = false;
+
+  const resolveFinish = () => {
+    finishing = false;
+    if (!finishResolvers.length) return;
+    const resolvers = finishResolvers;
+    finishResolvers = [];
+    for (const resolve of resolvers) resolve();
+  };
 
   const cancelPending = () => {
     if (rafId) {
@@ -306,20 +361,61 @@ export function createStreamSmoother(
     }
   };
 
+  const recordArrival = (added: number) => {
+    if (added <= 0) return;
+    const now = nowFn();
+    if (lastPushTime > 0) {
+      const dtPush = now - lastPushTime;
+      if (dtPush >= 12 && dtPush <= 1500) {
+        const instRate = Math.min(500, Math.max(28, (added * 1000) / dtPush));
+        arrivalRate = arrivalRate > 0 ? arrivalRate * 0.7 + instRate * 0.3 : instRate;
+      }
+    }
+    lastPushTime = now;
+  };
+
   const tick = (now: number) => {
     rafId = 0;
-    if (stopped) return;
-    const dtMs = lastTick > 0 ? Math.min(64, Math.max(4, now - lastTick)) : 16.67;
-    lastTick = now;
+    if (stopped) {
+      resolveFinish();
+      return;
+    }
+
+    if (lastEmitTime > 0 && now - lastEmitTime < adaptiveIntervalMs && !finishing) {
+      rafId = schedule(tick);
+      return;
+    }
+
+    const dtMs = lastEmitTime > 0 ? Math.min(64, Math.max(4, now - lastEmitTime)) : 16.67;
 
     const backlog = target.length - displayedLen;
     if (backlog <= 0) {
       carry = 0;
-      lastTick = 0;
+      velocity = 0;
+      lastEmitTime = 0;
+      resolveFinish();
       return;
     }
 
-    const stepFloat = carry + (computeSmoothRate(backlog) * dtMs) / 1000;
+    let desiredRate: number;
+    if (finishing) {
+      const remainingMs = Math.max(16, finishDeadline - now);
+      desiredRate = Math.max((backlog * 1000) / remainingMs, computeSmoothRate(backlog) * 2.5, 240);
+    } else {
+      const catchup = computeSmoothRate(backlog);
+      const paced = arrivalRate > 0 ? Math.min(arrivalRate * 0.92, backlog * 8) : 0;
+      desiredRate = Math.max(catchup, paced);
+    }
+
+    if (velocity <= 0) {
+      velocity = desiredRate;
+    } else {
+      const tau = desiredRate > velocity ? 65 : 110;
+      const alpha = 1 - Math.exp(-dtMs / tau);
+      velocity += (desiredRate - velocity) * alpha;
+    }
+
+    const stepFloat = carry + (velocity * dtMs) / 1000;
     const rawStep = Math.min(backlog, Math.floor(stepFloat));
     carry = stepFloat - rawStep;
 
@@ -327,19 +423,35 @@ export function createStreamSmoother(
       const nextLen = snapSafeSliceEnd(target, displayedLen + rawStep);
       displayedLen = nextLen;
       if (displayedLen >= target.length) carry = 0;
+      const t0 = nowFn();
       onUpdate(target.slice(0, displayedLen));
+      const renderMs = Math.max(0, nowFn() - t0);
+      adaptiveIntervalMs = renderMs > 6 ? Math.min(75, Math.max(MIN_FRAME_MS, renderMs * 2.4)) : MIN_FRAME_MS;
+      lastEmitTime = now;
+    } else if (lastEmitTime === 0) {
+      lastEmitTime = now;
     }
 
     if (!stopped && displayedLen < target.length) {
-      rafId = schedule(tick);
+      if (finishing && now >= finishDeadline) {
+        displayedLen = target.length;
+        carry = 0;
+        velocity = 0;
+        lastEmitTime = 0;
+        onUpdate(target);
+        resolveFinish();
+      } else {
+        rafId = schedule(tick);
+      }
     } else {
-      lastTick = 0;
+      lastEmitTime = 0;
+      velocity = 0;
+      resolveFinish();
     }
   };
 
   const ensureScheduled = () => {
     if (stopped || rafId || displayedLen >= target.length) return;
-    if (lastTick === 0) lastTick = nowFn();
     rafId = schedule(tick);
   };
 
@@ -347,14 +459,18 @@ export function createStreamSmoother(
     push(delta: string) {
       if (stopped || !delta) return;
       target += delta;
+      recordArrival(delta.length);
       ensureScheduled();
     },
     setTarget(full: string) {
       if (stopped) return;
+      const added = full.length - target.length;
       target = full;
+      if (added > 0) recordArrival(added);
       if (displayedLen > target.length) {
         displayedLen = target.length;
         carry = 0;
+        velocity = 0;
         onUpdate(target);
       }
       if (displayedLen < target.length) {
@@ -362,21 +478,46 @@ export function createStreamSmoother(
       } else {
         cancelPending();
         carry = 0;
-        lastTick = 0;
+        velocity = 0;
+        lastEmitTime = 0;
+        resolveFinish();
       }
     },
     flush() {
       cancelPending();
       displayedLen = target.length;
       carry = 0;
-      lastTick = 0;
+      velocity = 0;
+      lastEmitTime = 0;
       if (!stopped && target) onUpdate(target);
+      resolveFinish();
+    },
+    finish(maxWaitMs = 180) {
+      if (stopped || displayedLen >= target.length) return Promise.resolve();
+      if (maxWaitMs <= 0) {
+        cancelPending();
+        displayedLen = target.length;
+        carry = 0;
+        velocity = 0;
+        lastEmitTime = 0;
+        if (!stopped && target) onUpdate(target);
+        resolveFinish();
+        return Promise.resolve();
+      }
+      finishing = true;
+      finishDeadline = nowFn() + maxWaitMs;
+      return new Promise<void>((resolve) => {
+        finishResolvers.push(resolve);
+        ensureScheduled();
+      });
     },
     stop() {
       stopped = true;
       cancelPending();
       carry = 0;
-      lastTick = 0;
+      velocity = 0;
+      lastEmitTime = 0;
+      resolveFinish();
     },
     getTarget() {
       return target;

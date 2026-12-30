@@ -147,8 +147,16 @@ describe('CropLayer & MarkdownBody render safety', () => {
     const html = renderToStaticMarkup(<MarkdownBody text={md} />);
     expect(html).not.toContain('katex-error');
     expect(html).not.toContain('#cc0000');
+    expect(html).not.toContain('data-katex-tex');
     expect(html).toContain('<h3>方法二：极限点都在集合内</h3>');
     expect(html).toContain('\\mathbb{R}\\setminus\\mathbb{Z}');
     expect(html).toContain('katex-display');
+  });
+
+  it('renders fenced ```math blocks as katex-display without wrapping in <pre> or leaking marker attributes', () => {
+    const html = renderToStaticMarkup(<MarkdownBody text={'```math\na^2 + b^2 = c^2\n```'} />);
+    expect(html).toContain('katex-display');
+    expect(html).not.toContain('<pre>');
+    expect(html).not.toContain('data-katex-tex');
   });
 });

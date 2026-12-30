@@ -19,6 +19,12 @@
     margin-top: 0.65em;
   }
 
+  /* 流式输出把顶层列表项拆块缓存时，相邻两块列表的间距和同一列表里一致 */
+  .prose:has(> ul:last-child) + .prose:has(> ul:first-child),
+  .prose:has(> ol:last-child) + .prose:has(> ol:first-child) {
+    margin-top: 0.3em;
+  }
+
   .prose :is(h1, h2, h3, h4) {
     margin-top: 1.1em;
     font-family: var(--font-head);

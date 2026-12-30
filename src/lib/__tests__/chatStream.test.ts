@@ -119,6 +119,79 @@ describe('splitStreamingMarkdownBlocks', () => {
     }
     expect(prevBlocks.length).toBeGreaterThanOrEqual(3);
   });
+
+  it('splits top-level unordered and incrementing ordered list items while preserving nested/auto-numbered lists', () => {
+    const looseUl = '- first item\n\n- second item\n  continuation\n\n- third item';
+    const ru = splitStreamingMarkdownBlocks(looseUl);
+    expect(ru.blocks.join('') + ru.tail).toBe(looseUl);
+    expect(ru.blocks.length).toBe(2);
+    expect(ru.blocks[1]).toContain('continuation');
+    expect(ru.tail).toBe('- third item');
+
+    const tightUl = '- alpha\n- beta\n  - nested\n- gamma';
+    const rtu = splitStreamingMarkdownBlocks(tightUl);
+    expect(rtu.blocks.join('') + rtu.tail).toBe(tightUl);
+    expect(rtu.blocks.length).toBe(2);
+    expect(rtu.blocks[1]).toContain('- nested');
+    expect(rtu.tail).toBe('- gamma');
+
+    const ol = '1. step one\n2. step two\n3. step three';
+    const rol = splitStreamingMarkdownBlocks(ol);
+    expect(rol.blocks.join('') + rol.tail).toBe(ol);
+    expect(rol.blocks).toEqual(['1. step one\n', '2. step two\n']);
+    expect(rol.tail).toBe('3. step three');
+
+    const autoOl = '1. first\n1. second\n1. third';
+    const rao = splitStreamingMarkdownBlocks(autoOl);
+    expect(rao.blocks).toEqual([]);
+    expect(rao.tail).toBe(autoOl);
+  });
+
+  it('is strictly monotonic across realistic academic Markdown with math, nested lists, tables, and fences', () => {
+    const full = [
+      '## 核心推导',
+      '',
+      '由定义可得如下结论：',
+      '',
+      '1. 先证必要性：',
+      '   - 对任意 $\\varepsilon > 0$，存在 $N$',
+      '   - 当 $n > N$ 时 $|x_n - x| < \\varepsilon$',
+      '2. 再证充分性：',
+      '   $$',
+      '   \\sum_{i=1}^n a_i = S_n',
+      '   2. not a list item',
+      '   $$',
+      '3. 最后汇总：',
+      '',
+      '| 方法 | 误差 |',
+      '| --- | --- |',
+      '| 本文 | 0.01 |',
+      '',
+      '```python',
+      'for i in range(3):',
+      '    print(i)',
+      '```',
+      '',
+      '- 要点一',
+      '- - -',
+      '- 要点二',
+      '',
+      '结束。',
+    ].join('\n');
+
+    let prevBlocks: string[] = [];
+    for (let i = 1; i <= full.length; i++) {
+      const slice = full.slice(0, i);
+      const { blocks, tail } = splitStreamingMarkdownBlocks(slice);
+      expect(blocks.join('') + tail).toBe(slice);
+      expect(blocks.length).toBeGreaterThanOrEqual(prevBlocks.length);
+      for (let j = 0; j < prevBlocks.length; j++) {
+        expect(blocks[j]).toBe(prevBlocks[j]);
+      }
+      prevBlocks = blocks;
+    }
+    expect(prevBlocks.length).toBeGreaterThanOrEqual(6);
+  });
 });
 
 describe('stream smoother helpers', () => {
@@ -158,12 +231,12 @@ describe('stream smoother helpers', () => {
 
   it('computes adaptive smooth rate that grows smoothly with backlog', () => {
     expect(computeSmoothRate(0)).toBe(0);
-    expect(computeSmoothRate(2)).toBe(36);
-    expect(computeSmoothRate(100)).toBe(750);
-    expect(computeSmoothRate(200)).toBeGreaterThan(computeSmoothRate(100));
+    expect(computeSmoothRate(2)).toBe(28);
+    expect(computeSmoothRate(100)).toBe(320);
+    expect(computeSmoothRate(300)).toBeGreaterThan(computeSmoothRate(100));
   });
 
-  it('spreads bursty chunks over multiple frames and is frame-rate independent', () => {
+  it('caps 120Hz ticks to ~60Hz cadence while staying frame-rate independent', () => {
     const burst = '这是一段一次性到达的二十四个字符模拟流式输出文本！';
     const c60 = createFakeClock();
     const out60: string[] = [];
@@ -180,16 +253,55 @@ describe('stream smoother helpers', () => {
     s120.push(burst);
     for (let i = 0; i < 12; i++) c120.step(8.33);
 
+    expect(out120.length).toBeLessThanOrEqual(6);
     const len60 = out60[out60.length - 1]?.length ?? 0;
     const len120 = out120[out120.length - 1]?.length ?? 0;
     expect(Math.abs(len60 - len120)).toBeLessThanOrEqual(3);
 
-    for (let i = 0; i < 80; i++) c60.step(16.67);
+    for (let i = 0; i < 120; i++) c60.step(16.67);
     expect(out60[out60.length - 1]).toBe(burst);
     expect(c60.pending()).toBe(0);
   });
 
-  it('supports setTarget, flush, and stop cleanly', () => {
+  it('backs off emit cadence when onUpdate renders slowly', () => {
+    let now = 0;
+    let nextId = 1;
+    const queue = new Map<number, (ts: number) => void>();
+    const emitted: string[] = [];
+    const smoother = createStreamSmoother(
+      (s) => {
+        emitted.push(s);
+        now += 12;
+      },
+      {
+        now: () => now,
+        schedule: (cb) => {
+          const id = nextId++;
+          queue.set(id, cb);
+          return id;
+        },
+        cancel: (id) => {
+          queue.delete(id);
+        },
+      },
+    );
+    smoother.push('这是一段用来测试慢渲染退避机制的较长流式文本内容，确保不会连续抢占主线程。');
+    const step = (dt: number) => {
+      now += dt;
+      const cbs = [...queue.values()];
+      queue.clear();
+      for (const cb of cbs) cb(now);
+    };
+    step(16); // emits once (renderMs = 12 => adaptiveIntervalMs = 28.8)
+    expect(emitted.length).toBe(1);
+    const afterFirst = now;
+    step(16); // delta since lastEmitTime = 16 < 28.8 => skipped
+    expect(emitted.length).toBe(1);
+    step(Math.max(16, afterFirst + 35 - now));
+    expect(emitted.length).toBe(2);
+  });
+
+  it('supports setTarget, flush, finish, and stop cleanly', async () => {
     const clock = createFakeClock();
     const emitted: string[] = [];
     const smoother = createStreamSmoother((s) => emitted.push(s), clock);
@@ -202,9 +314,17 @@ describe('stream smoother helpers', () => {
     expect(emitted[emitted.length - 1]).toBe('Hello world from streaming smoother!');
     expect(clock.pending()).toBe(0);
 
+    smoother.push(' Final tail text that should drain smoothly.');
+    const done = smoother.finish(180);
+    for (let i = 0; i < 20 && clock.pending() > 0; i++) clock.step(16.67);
+    await done;
+    expect(emitted[emitted.length - 1]).toBe(smoother.getTarget());
+
+    smoother.push(' Interrupted text');
+    const abortedFinish = smoother.finish(180);
     const countBeforeStop = emitted.length;
-    smoother.push(' more text');
     smoother.stop();
+    await abortedFinish;
     clock.step(16.67);
     expect(emitted.length).toBe(countBeforeStop);
   });
