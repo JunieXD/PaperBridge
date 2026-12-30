@@ -974,8 +974,8 @@ export interface TranslateCtx {
 export async function repairTranslations(plan: PagePlan, raw: string[], ctx: TranslateCtx, only?: number[]): Promise<number[]> {
   const lang = targetLang();
   const retry = plan.items
-    .map((item, k) => ({ item, k, r: checkItem(item, raw[k], lang) }))
-    .filter((x) => !x.r.ok && x.r.status !== 'identical' && raw[x.k] !== undefined && (!only || only.includes(x.k)));
+    .map((item, k) => ({ item, k, first: raw[k], r: checkItem(item, raw[k], lang) }))
+    .filter((x) => !x.r.ok && x.r.status !== 'identical' && x.first !== undefined && (!only || only.includes(x.k)));
   if (!retry.length) return [];
 
   // Group retry items that share the exact same (rule, hint) so a nomenclature/table page with several
@@ -1038,9 +1038,10 @@ export async function repairTranslations(plan: PagePlan, raw: string[], ctx: Tra
         }
         throwIfAborted(ctx.signal);
         for (let i = 0; i < batch.length; i++) {
-          const { item, k } = batch[i];
+          const { item, k, first } = batch[i];
           const t = outputs[i];
-          if (!t) continue;
+          // edited (here or on another device) while the model was answering: the edit stays
+          if (!t || raw[k] !== first) continue;
           // strictly valid, or at least usable where the first attempt was not
           if (checkItem(item, t, lang).ok || (checkItem(item, t, lang, true).ok && !checkItem(item, raw[k], lang, true).ok)) {
             raw[k] = t;

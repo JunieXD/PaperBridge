@@ -54,6 +54,8 @@ interface Session {
   raw: Map<number, string[]>;
   /** per-item manual lock / staleness provenance aligned with plan.items */
   meta: Map<number, Array<{ manual?: boolean; staleReason?: 'glossary' | 'model' }>>;
+  /** cacheVersion each page's translations were last read from the cache at */
+  readAt: Map<number, number>;
   rendering: Map<number, Promise<void>>;
   /** per-block diagnostics of the last render of each page */
   diags: Map<number, PageDiag>;
@@ -143,6 +145,7 @@ function resetSessionState(sess: Session, ver: number) {
   sess.incomingUsed.clear();
   sess.raw.clear();
   sess.meta.clear();
+  sess.readAt.clear();
   sess.rendering.clear();
   sess.diags.clear();
   sess.pageStates = {};
@@ -196,6 +199,7 @@ function getSession(docIdOverride?: string | null): Session | null {
     pauseWaiters: [],
     raw: new Map(),
     meta: new Map(),
+    readAt: new Map(),
     rendering: new Map(),
     diags: new Map(),
     pageStates: { ...st.pageStates },
@@ -531,16 +535,25 @@ async function hydrateSessionPageFromCache(sess: Session, pageIndex: number, cur
     ...plan.items.map((item, k) => ({ item, k, raw, meta })),
     ...(owner && ownerMeta ? [{ item: owner.item, k: owner.k, raw: rawFor(sess, owner.prev), meta: ownerMeta }] : []),
   ];
-  const missing = entries.filter((e) => !e.raw[e.k]);
-  if (missing.length) {
+  // after a sync brought new translations, the page's own items are read again (edits made on another device)
+  const { cacheVersion } = useReader.getState();
+  const reread = sess.readAt.get(pageIndex) !== cacheVersion;
+  const lookup = entries.filter((e) => !e.raw[e.k] || (reread && e.raw === raw));
+  const replaced = new Set<PageItem>();
+  if (lookup.length) {
+    const before = lookup.map((m) => m.raw[m.k]);
     const cached = await getCachedTranslationsDetailed(
-      missing.map((m) => m.item.text),
+      lookup.map((m) => m.item.text),
       sessOpts(sess),
     );
     if (!current()) return paras;
-    missing.forEach((m, j) => {
+    // another sync arrived while the cache was being read: what was read may already be outdated
+    if (useReader.getState().cacheVersion !== cacheVersion) return hydrateSessionPageFromCache(sess, pageIndex, current);
+    lookup.forEach((m, j) => {
       const hit = cached[j];
-      if (!hit?.result) return;
+      // a run or a retry may have written this item while the cache was being read
+      if (!hit?.result || m.raw[m.k] !== before[j]) return;
+      if (before[j] && before[j] !== hit.result) replaced.add(m.item);
       m.raw[m.k] = hit.result;
       m.meta[m.k] = {
         manual: hit.manual || undefined,
@@ -548,22 +561,24 @@ async function hydrateSessionPageFromCache(sess: Session, pageIndex: number, cur
       };
     });
   }
+  sess.readAt.set(pageIndex, cacheVersion);
   const states = sess.paraStates;
   const show = entries
     .map((e) => ({ item: e.item, t: e.raw[e.k], ...e.meta[e.k] }))
     .filter(
       (x) =>
         x.t &&
-        paraIds(x.item).some((id) => {
-          const cur = states[id];
-          return cur?.status !== 'done' || cur?.manual !== x.manual || cur?.staleReason !== x.staleReason;
-        }),
+        (replaced.has(x.item) ||
+          paraIds(x.item).some((id) => {
+            const cur = states[id];
+            return cur?.status !== 'done' || cur?.manual !== x.manual || cur?.staleReason !== x.staleReason;
+          })),
     );
   if (show.length) {
     const patch = await showParagraphs(sess, show);
     if (current()) publishParaStates(sess, patch);
   }
-  if (current()) maybeRenderPage(sess, plan, current);
+  if (current()) maybeRenderPage(sess, plan, current, replaced.size > 0);
   return paras;
 }
 
@@ -612,11 +627,11 @@ export async function cachedPageTranslations(pageIndex: number): Promise<Map<str
   const raw = rawFor(sess, plan);
   const cached = await getCachedTranslations(plan.items.map((i) => i.text), sessOpts(sess));
   const mod = await sess.mod;
-  const map = new Map(plan.items.flatMap((item, k) => (raw[k] || cached[k] ? mod.displayParts(item, raw[k] || cached[k]) : [[item.para.id, ''] as [string, string]])));
+  const map = new Map(plan.items.flatMap((item, k) => (cached[k] || raw[k] ? mod.displayParts(item, cached[k] || raw[k]) : [[item.para.id, ''] as [string, string]])));
   // the first sentence continuing from the previous page is translated there
   const owner = await incomingOwner(sess, plan);
   if (owner && plan.incoming) {
-    const t = rawFor(sess, owner.prev)[owner.k] || (await getCachedTranslations([owner.item.text], sessOpts(sess)))[0];
+    const t = (await getCachedTranslations([owner.item.text], sessOpts(sess)))[0] || rawFor(sess, owner.prev)[owner.k];
     map.set(plan.incoming.para.id, t ? (new Map(mod.displayParts(owner.item, t)).get(plan.incoming.para.id) ?? '') : '');
   }
   return map;
@@ -923,12 +938,8 @@ export async function getRawParagraphTranslation(pageIndex: number, paraId: stri
   const found = await resolveOwnerPlan(sess, pageIndex, paraId);
   if (!found) return undefined;
   const { plan, k } = found;
-  const raw = rawFor(sess, plan);
-  if (!raw[k]) {
-    const [hit] = await getCachedTranslationsDetailed([plan.items[k].text], sessOpts(sess));
-    if (hit?.result) raw[k] = hit.result;
-  }
-  return raw[k] || undefined;
+  const [hit] = await getCachedTranslationsDetailed([plan.items[k].text], sessOpts(sess));
+  return hit?.result || rawFor(sess, plan)[k] || undefined;
 }
 
 /** Locate and highlight a diagnosed paragraph inside the PDF viewer. */

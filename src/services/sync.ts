@@ -1071,6 +1071,9 @@ export async function syncNow(opts?: { full?: boolean }): Promise<boolean> {
         const hasPuts = rDocs.length + rCols.length + rNotes.length + rInks.length + rGlos.length + rChats.length + rTrans.length > 0;
 
         if (hasDeletes || hasPuts) {
+          // A delta also returns what this device has just uploaded; only translations that differ are new here
+          const known = await db.translations.bulkGet(rTrans.map((t) => t.key));
+          const hasNewTranslations = rTrans.some((t, i) => t.result !== known[i]?.result || !!t.manual !== !!known[i]?.manual);
           await withHooksSuppressed(async () => {
             await db.transaction('rw', [db.docs, db.blobs, db.collections, db.notes, db.inks, db.glossary, db.chats, db.translations], async () => {
               for (const id of Object.keys(del.docs ?? {})) {
@@ -1095,11 +1098,7 @@ export async function syncNow(opts?: { full?: boolean }): Promise<boolean> {
             });
           });
           if (epoch !== syncSessionEpoch) return false;
-          // If new translations arrived for the currently open paper, re-hydrate visible translated pages automatically
-          const curDocId = useReader.getState().docId;
-          if (curDocId && rTrans.some((t) => t.docId === curDocId)) {
-            useReader.getState().bumpTransVersion();
-          }
+          if (hasNewTranslations) useReader.getState().bumpCacheVersion();
         }
 
         // Decrypt remote settings OUTSIDE hook suppression so concurrent user edits aren't swallowed

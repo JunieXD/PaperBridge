@@ -102,8 +102,9 @@ interface ReaderStore {
   /** Bumped whenever translation settings change, so views re-read the cache. */
   transVersion: number;
   resetTranslations: () => void;
-  /** Bump transVersion without clearing already-rendered pages (e.g. after cloud sync delivers new translations). */
-  bumpTransVersion: () => void;
+  /** Bumped when cloud sync delivers new translations: views re-read the cache, running translations carry on. */
+  cacheVersion: number;
+  bumpCacheVersion: () => void;
   /** Per page translated PDF (rendered in the 双栏 / 译文 views). */
   pageStates: Record<number, PageState>;
   /** Per-block translation/typesetting diagnostics published by each translated page. */
@@ -223,6 +224,7 @@ export const useReader = create<ReaderStore>()((set) => ({
   fullTextError: '',
   fullTextJobs: {},
   transVersion: 0,
+  cacheVersion: 0,
   resetTranslations: () =>
     set((s) => ({
       paraStates: {},
@@ -234,7 +236,7 @@ export const useReader = create<ReaderStore>()((set) => ({
       fullTextError: '',
       transVersion: s.transVersion + 1,
     })),
-  bumpTransVersion: () => set((s) => ({ transVersion: s.transVersion + 1 })),
+  bumpCacheVersion: () => set((s) => ({ cacheVersion: s.cacheVersion + 1 })),
   pageStates: {},
   pageDiags: {},
   viewMode: 'original',
